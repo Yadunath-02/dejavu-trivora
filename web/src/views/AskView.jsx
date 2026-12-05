@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowUp,
@@ -7,27 +7,13 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  FileUp,
   FolderKanban,
   ShieldAlert,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { askDejaVu } from "../lib/api";
-
-const DEMO_QUESTIONS = [
-  {
-    title: "Payment retry strategy",
-    prompt: "Why did we switch our payment retry strategy?",
-  },
-  {
-    title: "Database pool timeouts",
-    prompt: "Have we seen database connection pool timeouts before?",
-  },
-  {
-    title: "Superseded decisions",
-    prompt: "What decisions were superseded recently?",
-  },
-];
 
 const EVIDENCE_BADGES = {
   sufficient: {
@@ -46,6 +32,75 @@ const EVIDENCE_BADGES = {
     Icon: ShieldAlert,
   },
 };
+
+function buildDatasetAwareSuggestions(cards, documents) {
+  if (!Array.isArray(cards) || cards.length === 0) {
+    if (Array.isArray(documents) && documents.length > 0) {
+      const firstDoc = documents[0];
+      return [
+        {
+          label: "Document overview",
+          prompt: `What key rules or guidelines are described in "${firstDoc.title}"?`,
+        },
+      ];
+    }
+    return [];
+  }
+
+  const suggestions = [];
+  const usedTitles = new Set();
+
+  // 1. Prioritize superseded or conflicting cards
+  const superseded = cards.find((c) => c.status === "superseded" || c.has_conflict);
+  if (superseded) {
+    usedTitles.add(superseded.id);
+    suggestions.push({
+      label: superseded.has_conflict ? "Conflicting decision" : "Superseded decision",
+      prompt: `Why was "${superseded.title}" replaced or flagged as conflicting?`,
+    });
+  }
+
+  // 2. Incident card
+  const incident = cards.find((c) => c.type === "incident" && !usedTitles.has(c.id));
+  if (incident) {
+    usedTitles.add(incident.id);
+    suggestions.push({
+      label: "Incident root cause",
+      prompt: `What caused "${incident.title}", and how was it resolved?`,
+    });
+  }
+
+  // 3. Decision / architecture / policy / lesson cards
+  for (const card of cards) {
+    if (suggestions.length >= 3) break;
+    if (usedTitles.has(card.id)) continue;
+    usedTitles.add(card.id);
+
+    if (card.type === "policy") {
+      suggestions.push({
+        label: "Active policy",
+        prompt: `What is our current policy on "${card.title}"?`,
+      });
+    } else if (card.type === "lesson") {
+      suggestions.push({
+        label: "Lesson learned",
+        prompt: `What lessons were documented in "${card.title}"?`,
+      });
+    } else if (card.type === "architecture") {
+      suggestions.push({
+        label: "Architecture choice",
+        prompt: `Why did the team choose the approach in "${card.title}"?`,
+      });
+    } else {
+      suggestions.push({
+        label: "Past decision",
+        prompt: `What was decided in "${card.title}", and who owns it?`,
+      });
+    }
+  }
+
+  return suggestions.slice(0, 3);
+}
 
 function getInitials(name) {
   const parts = String(name || "")
@@ -76,6 +131,7 @@ function renderFormattedAnswer(text) {
 
 function CitationCard({ citation }) {
   const [expanded, setExpanded] = useState(true);
+  const [showFullText, setShowFullText] = useState(false);
 
   return (
     <div className="rounded-xl border border-zinc-200/80 bg-zinc-50 transition hover:border-zinc-300">
@@ -114,11 +170,30 @@ function CitationCard({ citation }) {
         </div>
       </button>
 
-      {expanded && citation.quote && (
-        <div className="border-t border-zinc-200/80 px-3.5 py-2.5">
-          <blockquote className="border-l-2 border-[#E2A93B] pl-3 text-xs leading-relaxed text-zinc-700">
-            "{citation.quote}"
-          </blockquote>
+      {expanded && (
+        <div className="space-y-2 border-t border-zinc-200/80 px-3.5 py-2.5">
+          {citation.quote && (
+            <blockquote className="border-l-2 border-[#E2A93B] pl-3 text-xs leading-relaxed text-zinc-700">
+              "{citation.quote}"
+            </blockquote>
+          )}
+
+          {citation.full_text && citation.full_text !== citation.quote && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowFullText((v) => !v)}
+                className="text-xs font-semibold text-[#B8821D] hover:underline"
+              >
+                {showFullText ? "Hide full source passage" : "Inspect full source passage"}
+              </button>
+              {showFullText && (
+                <div className="mt-1.5 max-h-44 overflow-y-auto whitespace-pre-wrap rounded-lg border border-zinc-200 bg-white p-2.5 text-xs leading-relaxed text-zinc-600">
+                  {citation.full_text}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -127,16 +202,28 @@ function CitationCard({ citation }) {
 
 export default function AskView({
   projects,
+  cards,
+  documents,
   sessionId,
   history,
   setHistory,
   onClearChat,
+  onGoToHub,
 }) {
   const [question, setQuestion] = useState("");
   const [selectedProject, setSelectedProject] = useState("");
   const [loading, setLoading] = useState(false);
   const [wakingUp, setWakingUp] = useState(false);
   const [error, setError] = useState("");
+
+  const suggestedQuestions = useMemo(() => {
+    const scopedCards = selectedProject
+      ? cards.filter((c) => c.project.toLowerCase() === selectedProject.toLowerCase())
+      : cards;
+    return buildDatasetAwareSuggestions(scopedCards, documents);
+  }, [cards, documents, selectedProject]);
+
+  const workspaceEmpty = cards.length === 0 && documents.length === 0;
 
   async function submitQuestion(textToAsk) {
     const cleaned = String(textToAsk || "").trim();
@@ -187,7 +274,7 @@ export default function AskView({
               Ask DejaVu
             </h1>
             <p className="mt-0.5 text-sm text-zinc-600">
-              Verified answers grounded in your organization's decisions, postmortems, and notes.
+              Verified answers grounded in your organization's decisions, postmortems, and notes. Supports contextual follow-ups within this session.
             </p>
           </div>
 
@@ -228,31 +315,56 @@ export default function AskView({
             <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-[#E2A93B]/35 bg-[#E2A93B]/15 text-[#B8821D]">
               <Sparkles className="h-5 w-5" />
             </div>
-            <h2 className="text-lg font-semibold tracking-tight text-zinc-950">
-              What does your organization already know?
-            </h2>
-            <p className="mx-auto mt-1.5 max-w-lg text-sm text-zinc-600">
-              Query past architecture choices, incident root causes, and owners. Every response
-              surfaces evidence sufficiency and source citations.
-            </p>
 
-            <div className="mt-7 grid gap-3 text-left sm:grid-cols-3">
-              {DEMO_QUESTIONS.map((demo) => (
-                <button
-                  key={demo.prompt}
-                  type="button"
-                  onClick={() => submitQuestion(demo.prompt)}
-                  className="group rounded-xl border border-zinc-200 bg-white p-4 transition hover:border-[#E2A93B] hover:bg-zinc-50"
-                >
-                  <div className="text-xs font-semibold text-[#B8821D]">
-                    {demo.title}
+            {workspaceEmpty ? (
+              <>
+                <h2 className="text-lg font-semibold tracking-tight text-zinc-950">
+                  Your Knowledge Base is Empty
+                </h2>
+                <p className="mx-auto mt-1.5 max-w-lg text-sm text-zinc-600">
+                  Upload RFCs, postmortems, meeting notes, or spreadsheets in the Knowledge Hub first so DejaVu can answer questions with verified citations.
+                </p>
+                {onGoToHub && (
+                  <button
+                    type="button"
+                    onClick={onGoToHub}
+                    className="mt-5 inline-flex items-center gap-2 rounded-lg bg-[#E2A93B] px-4 py-2.5 text-sm font-semibold text-zinc-950 shadow-xs transition-colors hover:bg-[#D1982A]"
+                  >
+                    <FileUp className="h-4 w-4" />
+                    Go to Knowledge Hub
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <h2 className="text-lg font-semibold tracking-tight text-zinc-950">
+                  What does your organization already know?
+                </h2>
+                <p className="mx-auto mt-1.5 max-w-lg text-sm text-zinc-600">
+                  Ask about stored decisions, incidents, policies, or owners. Every response surfaces evidence sufficiency and verifiable source passages.
+                </p>
+
+                {suggestedQuestions.length > 0 && (
+                  <div className="mt-7 grid gap-3 text-left sm:grid-cols-3">
+                    {suggestedQuestions.map((demo) => (
+                      <button
+                        key={demo.prompt}
+                        type="button"
+                        onClick={() => submitQuestion(demo.prompt)}
+                        className="group rounded-xl border border-zinc-200 bg-white p-4 transition hover:border-[#E2A93B] hover:bg-zinc-50"
+                      >
+                        <div className="text-xs font-semibold text-[#B8821D]">
+                          {demo.label}
+                        </div>
+                        <div className="mt-1.5 text-sm leading-relaxed text-zinc-800 group-hover:text-zinc-950">
+                          {demo.prompt}
+                        </div>
+                      </button>
+                    ))}
                   </div>
-                  <div className="mt-1.5 text-sm leading-relaxed text-zinc-800 group-hover:text-zinc-950">
-                    {demo.prompt}
-                  </div>
-                </button>
-              ))}
-            </div>
+                )}
+              </>
+            )}
           </div>
         )}
 
@@ -268,7 +380,6 @@ export default function AskView({
                 key={`${item.question}-${idx}`}
                 className="space-y-4 rounded-xl border border-zinc-200 bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
               >
-                {/* User Query Bubble + Sufficiency Pill */}
                 <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="space-y-2">
                     <div className="inline-block rounded-xl border border-[#E2A93B]/35 bg-[#E2A93B]/15 px-3.5 py-2 text-[15px] font-medium text-zinc-950">
@@ -288,12 +399,10 @@ export default function AskView({
                   </span>
                 </div>
 
-                {/* Grounded Answer */}
                 <div className="whitespace-pre-line text-[15px] leading-relaxed text-zinc-800">
                   {renderFormattedAnswer(item.answer)}
                 </div>
 
-                {/* Conflict Warning Callout */}
                 {item.conflicts_found.length > 0 && (
                   <div className="rounded-xl border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50 p-4">
                     <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-rose-800">
@@ -308,7 +417,6 @@ export default function AskView({
                   </div>
                 )}
 
-                {/* People to Ask */}
                 {item.related_people.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <span className="text-xs font-semibold text-zinc-600">
@@ -328,7 +436,6 @@ export default function AskView({
                   </div>
                 )}
 
-                {/* Verified Sources */}
                 {item.citations.length > 0 && (
                   <div className="space-y-2.5 border-t border-zinc-200 pt-4">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">
@@ -356,7 +463,7 @@ export default function AskView({
                   <span className="text-sm font-medium text-zinc-700">
                     {wakingUp
                       ? "Waking up workspace..."
-                      : "Analyzing organizational memory..."}
+                      : "Searching organizational memory and verifying citations..."}
                   </span>
                 </div>
                 <div className="h-5 w-28 animate-pulse rounded-full bg-zinc-200" />
@@ -390,7 +497,7 @@ export default function AskView({
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={loading}
-              placeholder="Ask a question across RFCs, postmortems, and notes... (Enter to send)"
+              placeholder="Ask a question across your organization's knowledge... (Enter to send)"
               aria-label="Ask organizational memory"
               className="max-h-36 min-h-[42px] w-full resize-none bg-transparent px-3 py-2 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none disabled:opacity-60"
             />

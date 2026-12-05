@@ -11,6 +11,7 @@ EvidenceStatus = Literal["sufficient", "partial", "insufficient"]
 MemoryStatus = Literal["active", "superseded", "resolved", "archived"]
 RiskLevel = Literal["high", "medium", "low"]
 AlertSeverity = Literal["collision", "warning", "past_solution", "context"]
+EvidenceBasis = Literal["confirmed_evidence", "inferred_risk", "ai_recommendation"]
 
 
 class MemoryCard(BaseModel):
@@ -47,8 +48,10 @@ class CollisionSummary(BaseModel):
     explanation: str
     source_card_id: Optional[str] = None
     source_card_title: str = ""
+    source_quote: str = ""
     target_card_id: Optional[str] = None
     target_card_title: str = ""
+    target_quote: str = ""
     similarity: float = 0.0
 
 
@@ -62,6 +65,8 @@ class IngestResponse(BaseModel):
     cards: list[dict[str, Any]] = Field(default_factory=list)
     links_created: int = 0
     collisions: list[CollisionSummary] = Field(default_factory=list)
+    duplicate_skipped: bool = False
+    message: str = ""
 
 
 class Citation(BaseModel):
@@ -73,6 +78,8 @@ class Citation(BaseModel):
     quote: str = ""
     source_type: str = ""
     similarity: float = 0.0
+    chunk_id: Optional[str] = None
+    full_text: str = ""
 
 
 class QARequest(BaseModel):
@@ -106,8 +113,10 @@ class RadarAlertItem(BaseModel):
     """Individual proactive alert surfaced by DejaVu Radar."""
 
     severity: AlertSeverity = "context"
+    evidence_basis: EvidenceBasis = "confirmed_evidence"
     title: str
     detail: str
+    relevance_reason: str = ""
     card_title: str = ""
     source_quote: str = ""
 
@@ -125,5 +134,7 @@ class RadarResponse(BaseModel):
     risk_level: RiskLevel = "low"
     summary: str
     alerts: list[RadarAlertItem] = Field(default_factory=list)
+    precautions: list[str] = Field(default_factory=list)
+    knowledge_gap_note: str = ""
     experts_to_consult: list[ExpertRecommendation] = Field(default_factory=list)
     matched_cards: list[dict[str, Any]] = Field(default_factory=list)

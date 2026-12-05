@@ -1,26 +1,17 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
   CheckCircle2,
+  Compass,
   FolderKanban,
   Info,
   Radar,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { scanRadar } from "../lib/api";
-
-const SAMPLE_SCENARIOS = [
-  {
-    label: "Billing webhook retry queue",
-    text: "We plan to add aggressive client-side retries on the billing webhook endpoint and cache idempotency tokens in a single shared Redis instance.",
-  },
-  {
-    label: "Auth session migration",
-    text: "We are proposing moving user sessions back from stateless JWTs into sticky Redis sessions to simplify token revocation.",
-  },
-];
 
 const RISK_STYLES = {
   high: {
@@ -71,6 +62,39 @@ const ALERT_STYLES = {
   },
 };
 
+const BASIS_BADGES = {
+  confirmed_evidence: {
+    label: "Confirmed Historical Evidence",
+    cls: "bg-zinc-100 text-zinc-800 border-zinc-200",
+  },
+  inferred_risk: {
+    label: "Potential Risk (AI-Inferred)",
+    cls: "bg-amber-50 text-amber-900 border-amber-200",
+  },
+  ai_recommendation: {
+    label: "AI Recommendation",
+    cls: "bg-zinc-100 text-zinc-700 border-zinc-200",
+  },
+};
+
+function buildDynamicScenarios(cards) {
+  if (!Array.isArray(cards) || cards.length === 0) return [];
+  const prompts = [];
+  const seen = new Set();
+
+  for (const card of cards) {
+    if (prompts.length >= 2) break;
+    const topic = card.title;
+    if (!topic || seen.has(topic)) continue;
+    seen.add(topic);
+    prompts.push({
+      label: card.project ? `${card.project}: ${card.type}` : card.type,
+      text: `We are planning a change related to "${topic}". What past decisions, incidents, or constraints should we watch out for before implementing it?`,
+    });
+  }
+  return prompts;
+}
+
 function getInitials(name) {
   const parts = String(name || "")
     .trim()
@@ -81,13 +105,15 @@ function getInitials(name) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-export default function RadarView({ projects }) {
+export default function RadarView({ projects, cards, onSelectCard, onGoToHub }) {
   const [contextText, setContextText] = useState("");
   const [selectedProject, setSelectedProject] = useState("");
   const [loading, setLoading] = useState(false);
   const [wakingUp, setWakingUp] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+
+  const dynamicPrompts = useMemo(() => buildDynamicScenarios(cards), [cards]);
 
   async function handleScan(textOverride) {
     const payloadText = String(textOverride ?? contextText).trim();
@@ -117,7 +143,9 @@ export default function RadarView({ projects }) {
   const riskKey = String(result?.risk_level || "low").toLowerCase();
   const riskStyle = RISK_STYLES[riskKey] || RISK_STYLES.low;
   const alerts = result?.alerts || [];
+  const precautions = result?.precautions || [];
   const experts = result?.experts_to_consult || [];
+  const matchedCards = result?.matched_cards || [];
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -126,30 +154,45 @@ export default function RadarView({ projects }) {
           DejaVu Radar
         </h1>
         <p className="mt-1 text-sm text-zinc-600">
-          Paste what you're planning to build, change, or debug—DejaVu checks past failures,
-          decisions, and active conflicts before you repeat history.
+          Describe a proposed change, RFC, bug, or technical plan—DejaVu discovers relevant forgotten decisions, past solutions, and potential conflicts before you proceed.
         </p>
       </div>
 
       {/* Scanner Input Card */}
       <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-zinc-600">
-              Example scenarios
-            </span>
-            {SAMPLE_SCENARIOS.map((sc) => (
-              <button
-                key={sc.label}
-                type="button"
-                onClick={() => setContextText(sc.text)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:border-[#E2A93B] hover:bg-white hover:text-zinc-950"
-              >
-                <Sparkles className="h-3 w-3 text-[#B8821D]" />
-                {sc.label}
-              </button>
-            ))}
-          </div>
+          {dynamicPrompts.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-zinc-600">
+                Scan from your knowledge base
+              </span>
+              {dynamicPrompts.map((sc) => (
+                <button
+                  key={sc.label}
+                  type="button"
+                  onClick={() => setContextText(sc.text)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium capitalize text-zinc-700 transition hover:border-[#E2A93B] hover:bg-white hover:text-zinc-950"
+                >
+                  <Sparkles className="h-3 w-3 text-[#B8821D]" />
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="text-xs text-zinc-500">
+              No memory cards indexed yet.{" "}
+              {onGoToHub && (
+                <button
+                  type="button"
+                  onClick={onGoToHub}
+                  className="font-semibold text-[#B8821D] hover:underline"
+                >
+                  Upload documents in Knowledge Hub
+                </button>
+              )}{" "}
+              to enable historical discovery.
+            </div>
+          )}
 
           <div className="flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2">
             <FolderKanban className="h-4 w-4 text-zinc-500" />
@@ -174,14 +217,14 @@ export default function RadarView({ projects }) {
             htmlFor="radar-context-input"
             className="mb-1.5 block text-sm font-semibold text-zinc-800"
           >
-            Planned Change or Investigation
+            Planned Activity, Proposal, or Technical Investigation
           </label>
           <textarea
             id="radar-context-input"
             rows={5}
             value={contextText}
             onChange={(e) => setContextText(e.target.value)}
-            placeholder="Describe a feature, architecture change, or bug you are about to work on..."
+            placeholder="Describe the feature, caching strategy, schema change, policy update, or bug you are evaluating..."
             className="w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
           />
         </div>
@@ -211,7 +254,7 @@ export default function RadarView({ projects }) {
             <span className="h-2 w-2 animate-pulse rounded-full bg-[#E2A93B]" />
             {wakingUp
               ? "Waking up workspace..."
-              : "Analyzing organizational memory..."}
+              : "Discovering relevant organizational history, past lessons, and risks..."}
           </div>
           <div className="grid gap-3 md:grid-cols-2">
             <div className="h-28 animate-pulse rounded-xl bg-zinc-100" />
@@ -238,93 +281,177 @@ export default function RadarView({ projects }) {
             <p className="mt-3 text-[15px] leading-relaxed text-zinc-800">
               {result.summary}
             </p>
+            {result.knowledge_gap_note && (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-zinc-200 bg-white/80 px-3.5 py-2.5 text-xs text-zinc-600">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                <span>
+                  <strong>Coverage Note:</strong> {result.knowledge_gap_note}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
-            {/* Radar Alerts (2/3 width) */}
-            <div className="space-y-3 lg:col-span-2">
-              <h2 className="text-sm font-semibold tabular-nums text-zinc-800">
-                Radar Alerts ({alerts.length})
-              </h2>
-              {alerts.length === 0 ? (
-                <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-                  No direct collisions or prior warnings flagged for this context.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {alerts.map((alert, idx) => {
-                    const style = ALERT_STYLES[alert.severity] || ALERT_STYLES.context;
-                    const Icon = style.Icon;
-                    return (
-                      <div
-                        key={`${alert.title}-${idx}`}
-                        className={`space-y-2.5 rounded-xl border p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-zinc-300 ${style.cardCls}`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <Icon className={`h-4 w-4 shrink-0 ${style.iconCls}`} />
-                            <h3 className="text-[15px] font-semibold text-zinc-900">
-                              {alert.title}
-                            </h3>
+            {/* Left 2/3: Historical Discoveries, Evidence & Precautions */}
+            <div className="space-y-5 lg:col-span-2">
+              <div className="space-y-3">
+                <h2 className="flex items-center gap-2 text-sm font-semibold tabular-nums text-zinc-800">
+                  <Compass className="h-4 w-4 text-[#B8821D]" />
+                  Discovered Organizational Context ({alerts.length})
+                </h2>
+
+                {alerts.length === 0 ? (
+                  <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                    No direct historical collisions, incidents, or prior solutions were matched for this activity.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {alerts.map((alert, idx) => {
+                      const style = ALERT_STYLES[alert.severity] || ALERT_STYLES.context;
+                      const basis = BASIS_BADGES[alert.evidence_basis] || BASIS_BADGES.confirmed_evidence;
+                      const Icon = style.Icon;
+                      return (
+                        <div
+                          key={`${alert.title}-${idx}`}
+                          className={`space-y-2.5 rounded-xl border p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-zinc-300 ${style.cardCls}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Icon className={`h-4 w-4 shrink-0 ${style.iconCls}`} />
+                              <h3 className="text-[15px] font-semibold text-zinc-900">
+                                {alert.title}
+                              </h3>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${basis.cls}`}
+                              >
+                                {basis.label}
+                              </span>
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${style.badgeCls}`}
+                              >
+                                {style.label}
+                              </span>
+                            </div>
                           </div>
-                          <span
-                            className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${style.badgeCls}`}
-                          >
-                            {style.label}
-                          </span>
+
+                          <p className="text-sm leading-relaxed text-zinc-700">
+                            {alert.detail}
+                          </p>
+
+                          {alert.relevance_reason && (
+                            <div className="rounded-lg border border-zinc-200/80 bg-zinc-50 px-3 py-2 text-xs text-zinc-700">
+                              <span className="font-semibold text-zinc-900">Why this matters: </span>
+                              {alert.relevance_reason}
+                            </div>
+                          )}
+
+                          {alert.card_title && (
+                            <div className="inline-flex items-center rounded-md border border-zinc-200 bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700">
+                              Source record: {alert.card_title}
+                            </div>
+                          )}
+
+                          {alert.source_quote && (
+                            <blockquote className="border-l-2 border-[#E2A93B] pl-3 text-xs leading-relaxed text-zinc-600">
+                              "{alert.source_quote}"
+                            </blockquote>
+                          )}
                         </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
-                        <p className="text-sm leading-relaxed text-zinc-700">
-                          {alert.detail}
-                        </p>
-
-                        {alert.card_title && (
-                          <div className="inline-flex items-center rounded-md border border-zinc-200 bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-700">
-                            Linked memory: {alert.card_title}
-                          </div>
-                        )}
-
-                        {alert.source_quote && (
-                          <blockquote className="border-l-2 border-[#E2A93B] pl-3 text-xs leading-relaxed text-zinc-600">
-                            "{alert.source_quote}"
-                          </blockquote>
-                        )}
-                      </div>
-                    );
-                  })}
+              {/* AI-Generated Precautions */}
+              {precautions.length > 0 && (
+                <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900">
+                      <ShieldCheck className="h-4 w-4 text-[#B8821D]" />
+                      Recommended Precautions
+                    </h2>
+                    <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-[11px] font-medium text-zinc-700">
+                      AI Recommendations
+                    </span>
+                  </div>
+                  <ul className="space-y-2 text-sm text-zinc-700">
+                    {precautions.map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#E2A93B]" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>
 
-            {/* Who Knows Best (1/3 width) */}
-            <div className="space-y-3">
-              <h2 className="text-sm font-semibold text-zinc-800">
-                Who Knows Best
-              </h2>
-              {experts.length === 0 ? (
-                <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-500 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-                  No specific owners linked yet
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {experts.map((exp, idx) => (
-                    <div
-                      key={`${exp.name}-${idx}`}
-                      className="rounded-xl border border-zinc-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-zinc-300"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span className="flex h-7 w-7 items-center justify-center rounded-full border border-[#E2A93B]/40 bg-[#E2A93B]/20 text-xs font-bold text-zinc-950">
-                          {getInitials(exp.name)}
-                        </span>
-                        <span className="text-sm font-semibold text-zinc-900">
-                          {exp.name}
-                        </span>
+            {/* Right 1/3: Who Knows Best & Matched Records */}
+            <div className="space-y-5">
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-zinc-800">
+                  Who Knows Best
+                </h2>
+                {experts.length === 0 ? (
+                  <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-500 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                    No specific owners linked to the matched records yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {experts.map((exp, idx) => (
+                      <div
+                        key={`${exp.name}-${idx}`}
+                        className="rounded-xl border border-zinc-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-zinc-300"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-7 w-7 items-center justify-center rounded-full border border-[#E2A93B]/40 bg-[#E2A93B]/20 text-xs font-bold text-zinc-950">
+                            {getInitials(exp.name)}
+                          </span>
+                          <span className="text-sm font-semibold text-zinc-900">
+                            {exp.name}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-xs leading-relaxed text-zinc-600">
+                          {exp.reason}
+                        </p>
                       </div>
-                      <p className="mt-2 text-xs leading-relaxed text-zinc-600">
-                        {exp.reason}
-                      </p>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {matchedCards.length > 0 && (
+                <div className="space-y-2.5">
+                  <h2 className="text-sm font-semibold tabular-nums text-zinc-800">
+                    Matched Memory Records ({matchedCards.length})
+                  </h2>
+                  <div className="space-y-2">
+                    {matchedCards.map((mc) => (
+                      <button
+                        key={mc.id}
+                        type="button"
+                        onClick={() => onSelectCard && onSelectCard(mc)}
+                        className="w-full rounded-xl border border-zinc-200 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-zinc-300 hover:bg-zinc-50"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2 py-0.5 font-medium capitalize text-zinc-700">
+                            {mc.type}
+                          </span>
+                          {mc.similarityPct !== null && (
+                            <span className="font-medium tabular-nums text-zinc-500">
+                              {mc.similarityPct}% match
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 text-sm font-semibold text-zinc-900">
+                          {mc.title}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

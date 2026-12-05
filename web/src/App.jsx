@@ -5,7 +5,7 @@ import Sidebar, { DejaVuLogo } from "./components/Sidebar";
 import { fetchCards, fetchDocuments, fetchStats, fetchTimeline } from "./lib/api";
 import DevInspector from "./pages/DevInspector";
 import AskView from "./views/AskView";
-import IngestView from "./views/IngestView";
+import KnowledgeHubView from "./views/KnowledgeHubView";
 import RadarView from "./views/RadarView";
 import TimelineVaultView from "./views/TimelineVaultView";
 
@@ -39,7 +39,7 @@ export default function App() {
 }
 
 function MainWorkspace() {
-  const [activeTab, setActiveTab] = useState("ask");
+  const [activeTab, setActiveTab] = useState("hub");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [stats, setStats] = useState(null);
@@ -171,24 +171,36 @@ function MainWorkspace() {
 
         {/* Main Workspace Canvas */}
         <main className="flex-1 px-6 py-7 sm:px-8 sm:py-8">
-          {activeTab === "ask" && (
-            <AskView
+          {activeTab === "hub" && (
+            <KnowledgeHubView
+              stats={stats}
               projects={projects}
-              sessionId={qaSessionId}
-              history={qaHistory}
-              setHistory={setQaHistory}
-              onClearChat={handleClearChat}
-            />
-          )}
-          {activeTab === "radar" && <RadarView projects={projects} />}
-          {activeTab === "ingest" && (
-            <IngestView
-              projects={projects}
+              cards={allCards}
               documents={documents}
               docsLoading={docsLoading}
               docsError={docsError}
               onRefreshWorkspace={loadWorkspaceOverview}
               onSelectCard={(card) => handleOpenCard(card)}
+            />
+          )}
+          {activeTab === "ask" && (
+            <AskView
+              projects={projects}
+              cards={allCards}
+              documents={documents}
+              sessionId={qaSessionId}
+              history={qaHistory}
+              setHistory={setQaHistory}
+              onClearChat={handleClearChat}
+              onGoToHub={() => setActiveTab("hub")}
+            />
+          )}
+          {activeTab === "radar" && (
+            <RadarView
+              projects={projects}
+              cards={allCards}
+              onSelectCard={(card) => handleOpenCard(card)}
+              onGoToHub={() => setActiveTab("hub")}
             />
           )}
           {activeTab === "timeline" && (

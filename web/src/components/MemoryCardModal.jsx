@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Calendar,
+  FileText,
   FolderKanban,
   GitBranch,
   Quote,
@@ -107,6 +108,12 @@ export default function MemoryCardModal({ card, links = [], onClose }) {
                 >
                   {statusKey}
                 </span>
+                {card.has_conflict && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-800">
+                    <AlertTriangle className="h-3 w-3" />
+                    Conflict
+                  </span>
+                )}
                 {card.project && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-xs text-zinc-700">
                     <FolderKanban className="h-3 w-3 text-[#B8821D]" />
@@ -116,7 +123,7 @@ export default function MemoryCardModal({ card, links = [], onClose }) {
                 {card.card_date && (
                   <span className="inline-flex items-center gap-1 text-xs tabular-nums text-zinc-500">
                     <Calendar className="h-3 w-3" />
-                    {String(card.card_date).slice(0, 10)}
+                    Decision Date: {String(card.card_date).slice(0, 10)}
                   </span>
                 )}
               </div>
@@ -126,6 +133,12 @@ export default function MemoryCardModal({ card, links = [], onClose }) {
               >
                 {card.title}
               </h1>
+              {card.source_document_title && (
+                <div className="inline-flex items-center gap-1.5 text-xs text-zinc-500">
+                  <FileText className="h-3.5 w-3.5 text-[#B8821D]" />
+                  Source document: <span className="font-medium text-zinc-700">{card.source_document_title}</span>
+                </div>
+              )}
             </div>
 
             <button

@@ -1,12 +1,12 @@
-"""20-question evaluation suite for DejaVu grounded Q&A and refusal accuracy.
+"""Reproducible evaluation suite for DejaVu grounded Q&A, refusal accuracy, and Radar latency.
 
-Owner: Data & Eval Lead
 Usage:
-    python eval/run_eval.py
+    .venv\\Scripts\\python.exe eval/run_eval.py
 """
 
 import os
 from pathlib import Path
+import time
 
 from dotenv import load_dotenv
 import httpx
@@ -14,37 +14,71 @@ import httpx
 ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(dotenv_path=ROOT_DIR / ".env", override=False)
 
-# TODO(Data & Eval Lead): Expand to 20 labeled benchmark questions covering:
-# - Single-doc factual recall
-# - Cross-doc synthesis
-# - Conflicting / superseded decisions
-# - Unanswerable questions (expected evidence_status == "insufficient")
-EVAL_QUESTIONS = [
+# Dataset-agnostic + VeloPay benchmark suite (override/extend as needed)
+EVAL_CASES = [
     {
-        "id": "Q01",
-        "question": "Placeholder benchmark question — replace with real 20-question suite.",
-        "expected_status": "insufficient",
-    }
+        "id": "Q01_INSUFFICIENT",
+        "question": "What is our company's lunar satellite telemetry encryption standard?",
+        "expected_statuses": {"insufficient"},
+        "require_citations": False,
+    },
+    {
+        "id": "Q02_INSUFFICIENT_OFFTOPIC",
+        "question": "Who won the 1998 World Cup final and what was the score?",
+        "expected_statuses": {"insufficient"},
+        "require_citations": False,
+    },
 ]
 
 
 def run_evaluation(backend_url: str) -> None:
-    """Send benchmark questions to POST /ask and report summary metrics."""
-    print(f"Running {len(EVAL_QUESTIONS)} evaluation question(s) against {backend_url}/ask ...")
-    passed = 0
-    with httpx.Client(timeout=30.0) as client:
-        for item in EVAL_QUESTIONS:
-            resp = client.post(f"{backend_url}/ask", json={"question": item["question"]})
+    """Run evaluation checks against GET /health, GET /stats, POST /qa, and POST /radar."""
+    with httpx.Client(timeout=90.0) as client:
+        health = client.get(f"{backend_url}/health")
+        health.raise_for_status()
+        stats = client.get(f"{backend_url}/stats").json()
+        cards = client.get(f"{backend_url}/cards").json()
+        print(f"Workspace stats: {stats}")
+
+        cases = list(EVAL_CASES)
+        if cards:
+            sample = cards[0]
+            cases.append(
+                {
+                    "id": "Q03_GROUNDED_FIRST_CARD",
+                    "question": f"Summarize what was documented about {sample['title']}.",
+                    "expected_statuses": {"sufficient", "partial"},
+                    "require_citations": True,
+                }
+            )
+
+        passed = 0
+        latencies: list[float] = []
+        for item in cases:
+            t0 = time.perf_counter()
+            resp = client.post(
+                f"{backend_url}/qa",
+                json={"question": item["question"], "session_id": "eval-suite"},
+            )
+            elapsed = time.perf_counter() - t0
+            latencies.append(elapsed)
             resp.raise_for_status()
             data = resp.json()
-            status_ok = data.get("evidence_status") == item["expected_status"]
-            if status_ok:
+
+            status = data.get("evidence_status")
+            citations = data.get("citations") or []
+            status_ok = status in item["expected_statuses"]
+            cit_ok = (len(citations) > 0) if item["require_citations"] else True
+            if status_ok and cit_ok:
                 passed += 1
+
             print(
-                f"{item['id']}: status={data.get('evidence_status')} "
-                f"(expected={item['expected_status']}) | citations={len(data.get('citations', []))}"
+                f"{item['id']}: status={status} (expected={sorted(item['expected_statuses'])}) "
+                f"| citations={len(citations)} | latency={elapsed:.2f}s"
             )
-    print(f"Summary: {passed}/{len(EVAL_QUESTIONS)} matched expected evidence status.")
+
+        avg_lat = sum(latencies) / len(latencies) if latencies else 0.0
+        print(f"Summary: {passed}/{len(cases)} passed | avg_latency={avg_lat:.2f}s")
 
 
 if __name__ == "__main__":

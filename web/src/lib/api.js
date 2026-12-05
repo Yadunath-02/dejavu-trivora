@@ -48,42 +48,56 @@ function parseErrorDetail(payload, status) {
   return `Unable to complete request (${status}).`;
 }
 
-async function request(path, options = {}, { onSlow } = {}) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  const slowTimerId = onSlow ? setTimeout(() => onSlow(true), SLOW_THRESHOLD_MS) : null;
+async function request(path, options = {}, { onSlow, retryOnTransient = false } = {}) {
+  const maxAttempts = retryOnTransient ? 2 : 1;
+  let attempt = 0;
 
-  try {
-    const response = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      signal: controller.signal,
-    });
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const slowTimerId = onSlow ? setTimeout(() => onSlow(true), SLOW_THRESHOLD_MS) : null;
 
-    const contentType = response.headers.get("content-type") || "";
-    let payload = null;
-    if (contentType.includes("application/json")) {
-      payload = await response.json();
-    } else {
-      const text = await response.text();
-      payload = text ? { detail: text } : null;
-    }
+    try {
+      const response = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        signal: controller.signal,
+      });
 
-    if (!response.ok) {
-      throw new Error(parseErrorDetail(payload, response.status));
-    }
+      const contentType = response.headers.get("content-type") || "";
+      let payload = null;
+      if (contentType.includes("application/json")) {
+        payload = await response.json();
+      } else {
+        const text = await response.text();
+        payload = text ? { detail: text } : null;
+      }
 
-    return payload;
-  } catch (err) {
-    if (err && err.name === "AbortError") {
-      throw new Error("This request took longer than expected. Please try again.");
+      if (!response.ok) {
+        if (retryOnTransient && attempt < maxAttempts && [502, 503, 504].includes(response.status)) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        throw new Error(parseErrorDetail(payload, response.status));
+      }
+
+      return payload;
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("This request took longer than expected. Please try again.");
+      }
+      if (err instanceof TypeError) {
+        if (retryOnTransient && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        throw new Error("Workspace is syncing or unreachable right now. Please try again.");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+      if (slowTimerId) clearTimeout(slowTimerId);
     }
-    if (err instanceof TypeError) {
-      throw new Error("Workspace is syncing or unreachable right now. Please try again.");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
-    if (slowTimerId) clearTimeout(slowTimerId);
   }
 }
 
@@ -102,6 +116,9 @@ function normalizeCard(card) {
     card_date: card.card_date ? String(card.card_date) : "",
     status: String(card.status || "active").toLowerCase(),
     source_quote: String(card.source_quote || ""),
+    source_document_title: String(card.source_document_title || ""),
+    conflict_count: Number(card.conflict_count || 0),
+    has_conflict: Boolean(card.has_conflict),
     similarityPct:
       card.similarity !== undefined && card.similarity !== null
         ? normalizeSimilarityPct(card.similarity)
@@ -118,8 +135,10 @@ function normalizeIngestResponse(data) {
         explanation: String(c?.explanation || ""),
         source_card_id: c?.source_card_id ? String(c.source_card_id) : "",
         source_card_title: String(c?.source_card_title || ""),
+        source_quote: String(c?.source_quote || ""),
         target_card_id: c?.target_card_id ? String(c.target_card_id) : "",
         target_card_title: String(c?.target_card_title || ""),
+        target_quote: String(c?.target_quote || ""),
         similarityPct: normalizeSimilarityPct(c?.similarity),
       }))
     : [];
@@ -132,11 +151,13 @@ function normalizeIngestResponse(data) {
     cards,
     links_created: Number(obj.links_created || 0),
     collisions,
+    duplicate_skipped: Boolean(obj.duplicate_skipped),
+    message: String(obj.message || ""),
   };
 }
 
 export async function fetchStats() {
-  const data = await request("/stats");
+  const data = await request("/stats", {}, { retryOnTransient: true });
   const obj = data && typeof data === "object" ? data : {};
   return {
     documents: Number(obj.documents || 0),
@@ -147,7 +168,7 @@ export async function fetchStats() {
 }
 
 export async function fetchDocuments() {
-  const data = await request("/documents");
+  const data = await request("/documents", {}, { retryOnTransient: true });
   const list = Array.isArray(data) ? data : Array.isArray(data?.documents) ? data.documents : [];
   return list.map((doc) => ({
     id: String(doc?.id || ""),
@@ -171,7 +192,7 @@ export async function fetchCards({ project, card_type, status } = {}) {
   if (cleanStatus) params.set("status", cleanStatus);
 
   const qs = params.toString();
-  const data = await request(`/cards${qs ? `?${qs}` : ""}`);
+  const data = await request(`/cards${qs ? `?${qs}` : ""}`, {}, { retryOnTransient: true });
   const list = Array.isArray(data) ? data : Array.isArray(data?.cards) ? data.cards : [];
   return list.map(normalizeCard).filter(Boolean);
 }
@@ -181,7 +202,7 @@ export async function fetchTimeline(project) {
   const cleanProject = cleanFilterValue(project);
   if (cleanProject) params.set("project", cleanProject);
   const qs = params.toString();
-  const data = await request(`/timeline${qs ? `?${qs}` : ""}`);
+  const data = await request(`/timeline${qs ? `?${qs}` : ""}`, {}, { retryOnTransient: true });
   const obj = data && typeof data === "object" ? data : {};
   return {
     events: Array.isArray(obj.events) ? obj.events : [],
@@ -215,6 +236,8 @@ export async function askDejaVu({ question, session_id, project }, callbacks = {
         quote: String(c?.quote || c?.source_quote || ""),
         source_type: String(c?.source_type || "document"),
         similarityPct: normalizeSimilarityPct(c?.similarity),
+        chunk_id: c?.chunk_id ? String(c.chunk_id) : "",
+        full_text: String(c?.full_text || ""),
       }))
     : [];
 
@@ -255,12 +278,18 @@ export async function scanRadar({ context_text, project }, callbacks = {}) {
     alerts: Array.isArray(obj.alerts)
       ? obj.alerts.map((a) => ({
           severity: String(a?.severity || "context").toLowerCase(),
+          evidence_basis: String(a?.evidence_basis || "confirmed_evidence").toLowerCase(),
           title: String(a?.title || "Related Context"),
           detail: String(a?.detail || ""),
+          relevance_reason: String(a?.relevance_reason || ""),
           card_title: String(a?.card_title || ""),
           source_quote: String(a?.source_quote || ""),
         }))
       : [],
+    precautions: Array.isArray(obj.precautions)
+      ? obj.precautions.filter(Boolean).map(String)
+      : [],
+    knowledge_gap_note: String(obj.knowledge_gap_note || ""),
     experts_to_consult: Array.isArray(obj.experts_to_consult)
       ? obj.experts_to_consult.map((e) => ({
           name: String(e?.name || ""),
@@ -318,7 +347,7 @@ export async function fetchDevChunks({ document_id, limit = 100 } = {}) {
   if (cleanDocId) params.set("document_id", cleanDocId);
   if (limit) params.set("limit", String(limit));
   const qs = params.toString();
-  const data = await request(`/dev/chunks${qs ? `?${qs}` : ""}`);
+  const data = await request(`/dev/chunks${qs ? `?${qs}` : ""}`, {}, { retryOnTransient: true });
   const list = Array.isArray(data) ? data : [];
   return list.map((ch) => ({
     id: String(ch?.id || ""),

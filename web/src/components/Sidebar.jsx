@@ -1,6 +1,6 @@
 import {
   Clock,
-  FileUp,
+  Layers,
   MessageSquareText,
   Radar,
   RefreshCw,
@@ -8,9 +8,9 @@ import {
 } from "lucide-react";
 
 const NAV_ITEMS = [
+  { id: "hub", label: "Knowledge Hub", icon: Layers },
   { id: "ask", label: "Ask DejaVu", icon: MessageSquareText },
   { id: "radar", label: "DejaVu Radar", icon: Radar },
-  { id: "ingest", label: "Ingest Knowledge", icon: FileUp },
   { id: "timeline", label: "Timeline & Vault", icon: Clock },
 ];
 

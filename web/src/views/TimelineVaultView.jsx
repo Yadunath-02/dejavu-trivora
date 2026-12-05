@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Calendar,
   Clock,
+  FileText,
   FolderKanban,
   GitBranch,
   Layers,
@@ -16,6 +17,12 @@ import { fetchCards, fetchTimeline } from "../lib/api";
 
 const CARD_TYPES = ["all", "decision", "incident", "lesson", "architecture", "policy"];
 const CARD_STATUSES = ["all", "active", "superseded", "resolved"];
+const DATE_WINDOWS = [
+  { value: "all", label: "All Dates" },
+  { value: "30", label: "Last 30 Days" },
+  { value: "90", label: "Last 90 Days" },
+  { value: "365", label: "Last 12 Months" },
+];
 
 const STATUS_BADGES = {
   active: "bg-emerald-50 text-emerald-800 border-emerald-200",
@@ -27,17 +34,17 @@ const EVENT_BADGES = {
   created: {
     cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
     dot: "bg-emerald-500",
-    label: "Created",
+    label: "Knowledge Added",
   },
   superseded: {
     cls: "bg-amber-50 text-amber-900 border-amber-200",
     dot: "bg-amber-500",
-    label: "Superseded",
+    label: "Decision Superseded",
   },
   conflict_detected: {
     cls: "bg-rose-50 text-rose-800 border-rose-200",
     dot: "bg-rose-500",
-    label: "Conflict Detected",
+    label: "Contradiction Detected",
   },
 };
 
@@ -48,6 +55,7 @@ function formatTimestamp(iso) {
   return d.toLocaleString("en-GB", {
     day: "numeric",
     month: "short",
+    year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -64,6 +72,16 @@ function formatCardDate(iso) {
   });
 }
 
+function withinDateWindow(dateStr, windowDays) {
+  if (windowDays === "all" || !dateStr) return true;
+  const days = Number(windowDays);
+  if (!Number.isFinite(days)) return true;
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return true;
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  return parsed.getTime() >= cutoff;
+}
+
 export default function TimelineVaultView({
   projects,
   workspaceVersion,
@@ -74,6 +92,8 @@ export default function TimelineVaultView({
   const [projectFilter, setProjectFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [dateWindow, setDateWindow] = useState("all");
+  const [dateSort, setDateSort] = useState("desc");
 
   const [timeline, setTimeline] = useState({ events: [], links: [], counts: {} });
   const [cards, setCards] = useState([]);
@@ -108,14 +128,16 @@ export default function TimelineVaultView({
   const queryLower = searchQuery.trim().toLowerCase();
 
   const filteredCards = useMemo(() => {
-    if (!queryLower) return cards;
-    return cards.filter((c) => {
+    const filtered = cards.filter((c) => {
+      if (!withinDateWindow(c.card_date || c.created_at, dateWindow)) return false;
+      if (!queryLower) return true;
       const hay = [
         c.title,
         c.summary,
         c.reasoning,
         c.solution,
         c.project,
+        c.source_document_title,
         ...(c.people || []),
       ]
         .filter(Boolean)
@@ -123,13 +145,21 @@ export default function TimelineVaultView({
         .toLowerCase();
       return hay.includes(queryLower);
     });
-  }, [cards, queryLower]);
+
+    filtered.sort((a, b) => {
+      const da = String(a.card_date || a.created_at || "");
+      const db = String(b.card_date || b.created_at || "");
+      return dateSort === "asc" ? da.localeCompare(db) : db.localeCompare(da);
+    });
+    return filtered;
+  }, [cards, queryLower, dateWindow, dateSort]);
 
   const combinedTimeline = useMemo(() => {
     const items = [];
     for (const lk of timeline.links || []) {
       const text = `${lk.source_title} ${lk.target_title} ${lk.explanation}`.toLowerCase();
       if (queryLower && !text.includes(queryLower)) continue;
+      if (!withinDateWindow(lk.created_at, dateWindow)) continue;
       items.push({
         kind: "link",
         id: `link-${lk.id}`,
@@ -146,6 +176,7 @@ export default function TimelineVaultView({
       if (typeFilter !== "all" && String(ev.card_type || "").toLowerCase() !== typeFilter) {
         continue;
       }
+      if (!withinDateWindow(ev.card_date || ev.event_time, dateWindow)) continue;
       items.push({
         kind: "event",
         id: `ev-${ev.id}`,
@@ -154,15 +185,20 @@ export default function TimelineVaultView({
         card_id: ev.card_id,
         card_title: ev.card_title,
         card_type: ev.card_type,
+        card_date: ev.card_date,
         project: ev.project,
         old_value: ev.old_value,
         new_value: ev.new_value,
         document_title: ev.document_title,
       });
     }
-    items.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+    items.sort((a, b) =>
+      dateSort === "asc"
+        ? String(a.timestamp).localeCompare(String(b.timestamp))
+        : String(b.timestamp).localeCompare(String(a.timestamp))
+    );
     return items;
-  }, [timeline, queryLower, typeFilter]);
+  }, [timeline, queryLower, typeFilter, dateWindow, dateSort]);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -173,7 +209,7 @@ export default function TimelineVaultView({
             Timeline & Vault
           </h1>
           <p className="mt-1 text-sm text-zinc-600">
-            Explore structured organizational memory cards and track decision evolution.
+            Explore structured Memory Cards and track how organizational knowledge evolved over time.
           </p>
         </div>
 
@@ -225,14 +261,14 @@ export default function TimelineVaultView({
       </div>
 
       {/* Unified Filter Bar */}
-      <div className="grid gap-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:grid-cols-4">
-        <div className="relative">
+      <div className="grid gap-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] sm:grid-cols-2 lg:grid-cols-6">
+        <div className="relative lg:col-span-2">
           <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-zinc-400" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search cards or events..."
+            placeholder="Search cards, people, sources..."
             aria-label="Search memories"
             className="w-full rounded-lg border border-zinc-300 bg-white py-2.5 pl-10 pr-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
           />
@@ -242,7 +278,7 @@ export default function TimelineVaultView({
           aria-label="Filter by project"
           value={projectFilter}
           onChange={(e) => setProjectFilter(e.target.value)}
-          className="rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
+          className="rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
         >
           <option value="">All Projects</option>
           {projects.map((p) => (
@@ -253,14 +289,14 @@ export default function TimelineVaultView({
         </select>
 
         <select
-          aria-label="Filter by card type"
+          aria-label="Filter by card category"
           value={typeFilter}
           onChange={(e) => setTypeFilter(e.target.value)}
-          className="rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
+          className="rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
         >
           {CARD_TYPES.map((t) => (
             <option key={t} value={t}>
-              {t === "all" ? "All Types" : t.charAt(0).toUpperCase() + t.slice(1)}
+              {t === "all" ? "All Categories" : t.charAt(0).toUpperCase() + t.slice(1)}
             </option>
           ))}
         </select>
@@ -269,13 +305,39 @@ export default function TimelineVaultView({
           aria-label="Filter by card status"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
+          className="rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
         >
           {CARD_STATUSES.map((s) => (
             <option key={s} value={s}>
               {s === "all" ? "All Statuses" : s.charAt(0).toUpperCase() + s.slice(1)}
             </option>
           ))}
+        </select>
+
+        <select
+          aria-label="Filter by date range"
+          value={dateWindow}
+          onChange={(e) => setDateWindow(e.target.value)}
+          className="rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-[15px] text-zinc-900 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
+        >
+          {DATE_WINDOWS.map((dw) => (
+            <option key={dw.value} value={dw.value}>
+              {dw.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="flex items-center justify-end gap-2 text-xs text-zinc-600">
+        <span>Sort order:</span>
+        <select
+          aria-label="Sort by date"
+          value={dateSort}
+          onChange={(e) => setDateSort(e.target.value)}
+          className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 focus:border-[#E2A93B] focus:outline-none"
+        >
+          <option value="desc">Newest First</option>
+          <option value="asc">Oldest First</option>
         </select>
       </div>
 
@@ -291,7 +353,6 @@ export default function TimelineVaultView({
           <div className="h-36 animate-pulse rounded-xl border border-zinc-200 bg-white" />
         </div>
       ) : subView === "cards" ? (
-        /* Memory Cards 2-Column Grid */
         <div>
           {filteredCards.length === 0 ? (
             <div className="rounded-xl border border-zinc-200 bg-white p-8 text-center text-sm text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
@@ -318,7 +379,7 @@ export default function TimelineVaultView({
                   >
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-xs font-medium capitalize text-zinc-700">
                             {card.type}
                           </span>
@@ -329,11 +390,19 @@ export default function TimelineVaultView({
                             </span>
                           )}
                         </div>
-                        <span
-                          className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${statusCls}`}
-                        >
-                          {card.status}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {card.has_conflict && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-800">
+                              <AlertTriangle className="h-3 w-3" />
+                              Conflict
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize ${statusCls}`}
+                          >
+                            {card.status}
+                          </span>
+                        </div>
                       </div>
 
                       <h3
@@ -347,6 +416,13 @@ export default function TimelineVaultView({
                       <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-zinc-600">
                         {card.summary}
                       </p>
+
+                      {card.source_document_title && (
+                        <div className="mt-2 inline-flex items-center gap-1 text-xs text-zinc-500">
+                          <FileText className="h-3 w-3 text-zinc-400" />
+                          <span className="truncate max-w-[300px]">{card.source_document_title}</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 pt-3">
@@ -371,12 +447,12 @@ export default function TimelineVaultView({
                         {card.card_date && (
                           <span className="inline-flex items-center gap-1 text-xs tabular-nums text-zinc-500">
                             <Calendar className="h-3 w-3" />
-                            {formatCardDate(card.card_date)}
+                            Decision Date: {formatCardDate(card.card_date)}
                           </span>
                         )}
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B8821D]">
                           <Sparkles className="h-3 w-3" />
-                          Details
+                          Inspect
                         </span>
                       </div>
                     </div>
@@ -387,7 +463,6 @@ export default function TimelineVaultView({
           )}
         </div>
       ) : (
-        /* Evolution Timeline */
         <div className="space-y-4">
           {combinedTimeline.length === 0 ? (
             <div className="rounded-xl border border-zinc-200 bg-white p-8 text-center text-sm text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
@@ -429,7 +504,7 @@ export default function TimelineVaultView({
                             {rel}
                           </span>
                           <span className="text-xs tabular-nums text-zinc-500">
-                            {formatTimestamp(item.timestamp)}
+                            Recorded: {formatTimestamp(item.timestamp)}
                           </span>
                         </div>
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[15px] font-semibold text-zinc-900">
@@ -461,7 +536,7 @@ export default function TimelineVaultView({
                     />
                     <div className="rounded-xl border border-zinc-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-zinc-300">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${style.cls}`}
                           >
@@ -472,9 +547,14 @@ export default function TimelineVaultView({
                               {item.project}
                             </span>
                           )}
+                          {item.card_date && (
+                            <span className="text-xs tabular-nums text-zinc-500">
+                              Decision Date: {formatCardDate(item.card_date)}
+                            </span>
+                          )}
                         </div>
                         <span className="text-xs tabular-nums text-zinc-500">
-                          {formatTimestamp(item.timestamp)}
+                          Recorded: {formatTimestamp(item.timestamp)}
                         </span>
                       </div>
 
@@ -496,7 +576,7 @@ export default function TimelineVaultView({
 
                       {item.document_title && (
                         <div className="mt-1.5 text-xs text-zinc-500">
-                          Source: {item.document_title}
+                          Source document: {item.document_title}
                         </div>
                       )}
                     </div>
