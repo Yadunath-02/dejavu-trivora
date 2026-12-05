@@ -15,6 +15,7 @@ __pycache__/
 .env
 .env.local
 .env.*.local
+.dejavu_integrations.json
 web/.env
 web/.env.local
 .streamlit/secrets.toml

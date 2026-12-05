@@ -14,6 +14,8 @@ import {
   User,
 } from "lucide-react";
 import { fetchCards, fetchTimeline } from "../lib/api";
+import RelationshipGraph from "../components/RelationshipGraph";
+import SourceBadge, { SOURCE_FILTER_OPTIONS } from "../components/SourceBadge";
 
 const CARD_TYPES = ["all", "decision", "incident", "lesson", "architecture", "policy"];
 const CARD_STATUSES = ["all", "active", "superseded", "resolved"];
@@ -92,6 +94,7 @@ export default function TimelineVaultView({
   const [projectFilter, setProjectFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [dateWindow, setDateWindow] = useState("all");
   const [dateSort, setDateSort] = useState("desc");
 
@@ -105,11 +108,12 @@ export default function TimelineVaultView({
     setError("");
     try {
       const [tlRes, cardsRes] = await Promise.all([
-        fetchTimeline(projectFilter),
+        fetchTimeline(projectFilter, sourceFilter !== "all" ? sourceFilter : null),
         fetchCards({
           project: projectFilter,
           card_type: typeFilter,
           status: statusFilter,
+          source_provider: sourceFilter !== "all" ? sourceFilter : null,
         }),
       ]);
       setTimeline(tlRes);
@@ -119,7 +123,7 @@ export default function TimelineVaultView({
     } finally {
       setLoading(false);
     }
-  }, [projectFilter, typeFilter, statusFilter]);
+  }, [projectFilter, typeFilter, statusFilter, sourceFilter]);
 
   useEffect(() => {
     loadData();
@@ -247,6 +251,20 @@ export default function TimelineVaultView({
               <Clock className="h-3.5 w-3.5" />
               Evolution Timeline
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subView === "graph"}
+              onClick={() => setSubView("graph")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm transition ${
+                subView === "graph"
+                  ? "bg-white font-semibold text-zinc-950 shadow-xs"
+                  : "font-medium text-zinc-600 hover:text-zinc-900"
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Relationship Graph ({timeline.links?.length || 0})
+            </button>
           </div>
 
           <button
@@ -328,8 +346,24 @@ export default function TimelineVaultView({
         </select>
       </div>
 
-      <div className="flex items-center justify-end gap-2 text-xs text-zinc-600">
-        <span>Sort order:</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600">
+        <div className="flex items-center gap-2">
+          <span>Source Platform:</span>
+          <select
+            aria-label="Filter by source platform"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 focus:border-[#E2A93B] focus:outline-none"
+          >
+            {SOURCE_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center gap-2">
+          <span>Sort order:</span>
         <select
           aria-label="Sort by date"
           value={dateSort}
@@ -339,6 +373,7 @@ export default function TimelineVaultView({
           <option value="desc">Newest First</option>
           <option value="asc">Oldest First</option>
         </select>
+        </div>
       </div>
 
       {error && (
@@ -383,6 +418,7 @@ export default function TimelineVaultView({
                           <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-xs font-medium capitalize text-zinc-700">
                             {card.type}
                           </span>
+                          <SourceBadge provider={card.source_provider || "manual"} />
                           {card.project && (
                             <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-xs text-zinc-700">
                               <FolderKanban className="h-3 w-3 text-[#B8821D]" />
@@ -462,6 +498,8 @@ export default function TimelineVaultView({
             </div>
           )}
         </div>
+      ) : subView === "graph" ? (
+        <RelationshipGraph nodes={filteredCards} edges={timeline.links || []} onSelectCard={onSelectCard} />
       ) : (
         <div className="space-y-4">
           {combinedTimeline.length === 0 ? (
@@ -542,6 +580,7 @@ export default function TimelineVaultView({
                           >
                             {style.label}
                           </span>
+                          <SourceBadge provider={item.source_provider || "manual"} sourceUrl={item.source_url} showExternal />
                           {item.project && (
                             <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-xs text-zinc-700">
                               {item.project}

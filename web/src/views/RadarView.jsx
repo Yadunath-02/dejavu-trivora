@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
+  Bell,
   CheckCircle2,
   Compass,
   FolderKanban,
@@ -11,7 +12,8 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { scanRadar } from "../lib/api";
+import { fetchRadarAlerts, scanRadar, updateRadarAlertStatus } from "../lib/api";
+import SourceBadge, { SOURCE_FILTER_OPTIONS } from "../components/SourceBadge";
 
 const RISK_STYLES = {
   high: {
@@ -108,10 +110,27 @@ function getInitials(name) {
 export default function RadarView({ projects, cards, onSelectCard, onGoToHub }) {
   const [contextText, setContextText] = useState("");
   const [selectedProject, setSelectedProject] = useState("");
+  const [selectedSource, setSelectedSource] = useState("all");
+  const [proactiveAlerts, setProactiveAlerts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [wakingUp, setWakingUp] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    fetchRadarAlerts("open")
+      .then((res) => setProactiveAlerts(res?.alerts || []))
+      .catch(() => {});
+  }, []);
+
+  async function handleDismissOrReview(alertId, nextStatus) {
+    try {
+      await updateRadarAlertStatus(alertId, nextStatus);
+      setProactiveAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    } catch {
+      // Ignore transient errors
+    }
+  }
 
   const dynamicPrompts = useMemo(() => buildDynamicScenarios(cards), [cards]);
 
@@ -128,6 +147,7 @@ export default function RadarView({ projects, cards, onSelectCard, onGoToHub }) 
         {
           context_text: payloadText,
           project: selectedProject || null,
+          source_provider: selectedSource !== "all" ? selectedSource : null,
         },
         { onSlow: () => setWakingUp(true) }
       );
@@ -159,6 +179,55 @@ export default function RadarView({ projects, cards, onSelectCard, onGoToHub }) 
       </div>
 
       {/* Scanner Input Card */}
+      {proactiveAlerts.length > 0 && (
+        <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-950">
+            <Bell className="h-4 w-4 text-[#B8821D]" />
+            Proactive Sync Discoveries ({proactiveAlerts.length} open)
+          </div>
+          <div className="space-y-2.5">
+            {proactiveAlerts.map((alert) => (
+              <div
+                key={alert.id}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-zinc-200 bg-white p-3.5 sm:flex-row sm:items-start"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold uppercase text-rose-800">
+                      {alert.trigger_type?.replace(/_/g, " ") || "Alert"}
+                    </span>
+                    {alert.source_provider && <SourceBadge provider={alert.source_provider} />}
+                  </div>
+                  <div className="text-sm font-semibold text-zinc-950">{alert.title}</div>
+                  <p className="text-xs text-zinc-600">{alert.summary}</p>
+                  {alert.evidence_quote && (
+                    <p className="border-l-2 border-[#E2A93B] pl-2.5 text-xs italic text-zinc-600">
+                      "{alert.evidence_quote}"
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDismissOrReview(alert.id, "reviewed")}
+                    className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-zinc-100"
+                  >
+                    Mark Reviewed
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDismissOrReview(alert.id, "dismissed")}
+                    className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-50"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {dynamicPrompts.length > 0 ? (
@@ -194,21 +263,37 @@ export default function RadarView({ projects, cards, onSelectCard, onGoToHub }) 
             </div>
           )}
 
-          <div className="flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2">
-            <FolderKanban className="h-4 w-4 text-zinc-500" />
-            <select
-              aria-label="Filter Radar scan by project"
-              value={selectedProject}
-              onChange={(e) => setSelectedProject(e.target.value)}
-              className="bg-transparent text-sm font-medium text-zinc-800 outline-none"
-            >
-              <option value="">All Projects</option>
-              {projects.map((proj) => (
-                <option key={proj} value={proj}>
-                  {proj}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2">
+              <select
+                aria-label="Filter Radar scan by source platform"
+                value={selectedSource}
+                onChange={(e) => setSelectedSource(e.target.value)}
+                className="bg-transparent text-sm font-medium text-zinc-800 outline-none"
+              >
+                {SOURCE_FILTER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2">
+              <FolderKanban className="h-4 w-4 text-zinc-500" />
+              <select
+                aria-label="Filter Radar scan by project"
+                value={selectedProject}
+                onChange={(e) => setSelectedProject(e.target.value)}
+                className="bg-transparent text-sm font-medium text-zinc-800 outline-none"
+              >
+                <option value="">All Projects</option>
+                {projects.map((proj) => (
+                  <option key={proj} value={proj}>
+                    {proj}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 

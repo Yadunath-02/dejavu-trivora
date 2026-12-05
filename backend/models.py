@@ -80,6 +80,8 @@ class Citation(BaseModel):
     similarity: float = 0.0
     chunk_id: Optional[str] = None
     full_text: str = ""
+    source_provider: str = "manual"
+    source_url: Optional[str] = None
 
 
 class QARequest(BaseModel):
@@ -88,15 +90,21 @@ class QARequest(BaseModel):
     question: str = Field(..., min_length=1)
     session_id: Optional[str] = "default"
     project: Optional[str] = None
+    source_provider: Optional[str] = None
 
 
 class QAResponse(BaseModel):
-    """Cited answer response with explicit evidence sufficiency classification."""
+    """Cited conversational response with evidence sufficiency and proactive co-pilot insights."""
 
     question: str
     answer: str
     evidence_status: EvidenceStatus
+    evidence_sufficiency: EvidenceStatus = "insufficient"
     confidence_note: str = ""
+    proactive_insight: str = ""
+    suggested_followups: list[str] = Field(default_factory=list)
+    resolved_query: Optional[str] = None
+    session_id: Optional[str] = None
     citations: list[Citation] = Field(default_factory=list)
     conflicts_found: list[str] = Field(default_factory=list)
     related_people: list[str] = Field(default_factory=list)
@@ -107,6 +115,7 @@ class RadarRequest(BaseModel):
 
     context_text: str = Field(..., min_length=1)
     project: Optional[str] = None
+    source_provider: Optional[str] = None
 
 
 class RadarAlertItem(BaseModel):

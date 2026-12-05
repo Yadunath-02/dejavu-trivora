@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { fetchDocumentChunks, ingestFile, ingestText } from "../lib/api";
+import SourceBadge, { SOURCE_FILTER_OPTIONS } from "../components/SourceBadge";
 
 const MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024;
 const SUPPORTED_ACCEPT =
@@ -124,6 +125,7 @@ export default function KnowledgeHubView({
   const [extractionResult, setExtractionResult] = useState(null);
 
   const [activeCategory, setActiveCategory] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [knowledgeSearch, setKnowledgeSearch] = useState("");
 
   const [docSearch, setDocSearch] = useState("");
@@ -157,6 +159,7 @@ export default function KnowledgeHubView({
     const q = knowledgeSearch.trim().toLowerCase();
     return cards.filter((c) => {
       if (activeCategory !== "all" && c.type !== activeCategory) return false;
+      if (sourceFilter !== "all" && String(c.source_provider || "manual").toLowerCase() !== sourceFilter) return false;
       if (!q) return true;
       const hay = [
         c.title,
@@ -165,6 +168,7 @@ export default function KnowledgeHubView({
         c.solution,
         c.project,
         c.source_document_title,
+        c.source_provider,
         ...(c.people || []),
       ]
         .filter(Boolean)
@@ -172,7 +176,7 @@ export default function KnowledgeHubView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [cards, activeCategory, knowledgeSearch]);
+  }, [cards, activeCategory, sourceFilter, knowledgeSearch]);
 
   const filteredDocuments = useMemo(() => {
     const q = docSearch.trim().toLowerCase();
@@ -798,16 +802,30 @@ export default function KnowledgeHubView({
             </p>
           </div>
 
-          <div className="relative sm:w-72">
-            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-zinc-400" />
-            <input
-              type="search"
-              value={knowledgeSearch}
-              onChange={(e) => setKnowledgeSearch(e.target.value)}
-              placeholder="Search knowledge cards..."
-              aria-label="Search categorized knowledge"
-              className="w-full rounded-lg border border-zinc-300 bg-white py-2 pl-9 pr-3 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter knowledge cards by source platform"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-800 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
+            >
+              {SOURCE_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <div className="relative sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-zinc-400" />
+              <input
+                type="search"
+                value={knowledgeSearch}
+                onChange={(e) => setKnowledgeSearch(e.target.value)}
+                placeholder="Search knowledge cards..."
+                aria-label="Search categorized knowledge"
+                className="w-full rounded-lg border border-zinc-300 bg-white py-2 pl-9 pr-3 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:border-[#E2A93B] focus:outline-none focus:ring-2 focus:ring-[#E2A93B]/30"
+              />
+            </div>
           </div>
         </div>
 
@@ -875,6 +893,7 @@ export default function KnowledgeHubView({
                         >
                           {card.type}
                         </span>
+                        <SourceBadge provider={card.source_provider || "manual"} />
                         {card.project && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-xs text-zinc-700">
                             <FolderKanban className="h-3 w-3 text-[#B8821D]" />

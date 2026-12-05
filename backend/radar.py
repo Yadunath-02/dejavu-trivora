@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from backend.ai import embed_text, generate_json
 from backend.db import require_supabase_client
+from backend.db_compat import is_missing_relation_or_column
 from backend.models import ExpertRecommendation, RadarAlertItem, RadarResponse
 
 VALID_RISK_LEVELS = {"high", "medium", "low"}
@@ -17,7 +18,14 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
-def run_radar(context_text: str, project: Optional[str] = None) -> RadarResponse:
+def run_radar(
+    context_text: str,
+    project: Optional[str] = None,
+    *,
+    workspace_id: Optional[str] = None,
+    include_legacy_public: bool = True,
+    source_provider: Optional[str] = None,
+) -> RadarResponse:
     """Proactively scan organizational memory for collisions, past solutions, risks, and experts."""
     supabase = require_supabase_client()
     cleaned_context = (context_text or "").strip()
@@ -25,25 +33,76 @@ def run_radar(context_text: str, project: Optional[str] = None) -> RadarResponse
         raise ValueError("Please describe your planned change, bug, or proposal before scanning.")
 
     project_filter = project.strip().lower() if project and project.strip() else None
-    card_fetch_count = 20 if project_filter else 8
-    chunk_fetch_count = 15 if project_filter else 5
+    provider_filter = (
+        source_provider.strip().lower()
+        if source_provider and source_provider.strip() and source_provider.strip().lower() != "all"
+        else None
+    )
+    card_fetch_count = 24 if (project_filter or provider_filter or workspace_id) else 8
+    chunk_fetch_count = 20 if (project_filter or provider_filter or workspace_id) else 5
 
     ctx_embedding = embed_text(cleaned_context)
 
-    cards_res = supabase.rpc(
-        "match_memory_cards",
-        {"query_embedding": ctx_embedding, "match_count": card_fetch_count},
-    ).execute()
-    chunks_res = supabase.rpc(
-        "match_chunks",
-        {"query_embedding": ctx_embedding, "match_count": chunk_fetch_count},
-    ).execute()
+    raw_cards: list[dict[str, Any]] = []
+    raw_chunks: list[dict[str, Any]] = []
+    if workspace_id:
+        try:
+            raw_cards = (
+                supabase.rpc(
+                    "match_memory_cards_scoped",
+                    {
+                        "query_embedding": ctx_embedding,
+                        "match_count": card_fetch_count,
+                        "target_workspace_id": workspace_id,
+                        "include_legacy_public": include_legacy_public,
+                        "filter_source_provider": provider_filter,
+                    },
+                ).execute().data
+                or []
+            )
+            raw_chunks = (
+                supabase.rpc(
+                    "match_chunks_scoped",
+                    {
+                        "query_embedding": ctx_embedding,
+                        "match_count": chunk_fetch_count,
+                        "target_workspace_id": workspace_id,
+                        "include_legacy_public": include_legacy_public,
+                        "filter_source_provider": provider_filter,
+                    },
+                ).execute().data
+                or []
+            )
+        except Exception as exc:
+            if not is_missing_relation_or_column(exc):
+                raise
 
-    raw_cards = cards_res.data or []
-    raw_chunks = chunks_res.data or []
+    if not raw_cards and not raw_chunks:
+        raw_cards = (
+            supabase.rpc(
+                "match_memory_cards",
+                {"query_embedding": ctx_embedding, "match_count": card_fetch_count},
+            ).execute().data
+            or []
+        )
+        raw_chunks = (
+            supabase.rpc(
+                "match_chunks",
+                {"query_embedding": ctx_embedding, "match_count": chunk_fetch_count},
+            ).execute().data
+            or []
+        )
 
     matched_cards: list[dict[str, Any]] = []
     for card in raw_cards:
+        c_ws = card.get("workspace_id")
+        if c_ws is None and not include_legacy_public:
+            continue
+        if c_ws is not None and workspace_id is not None and c_ws != workspace_id:
+            continue
+        c_prov = str(card.get("source_provider") or "manual").lower()
+        if provider_filter and c_prov != provider_filter:
+            continue
         if project_filter and str(card.get("project") or "").strip().lower() != project_filter:
             continue
         matched_cards.append(
@@ -58,6 +117,8 @@ def run_radar(context_text: str, project: Optional[str] = None) -> RadarResponse
                 "project": card.get("project"),
                 "card_date": str(card.get("card_date") or ""),
                 "status": card.get("status"),
+                "source_provider": c_prov,
+                "source_url": card.get("source_url"),
                 "source_quote": card.get("source_quote"),
                 "similarity": round(float(card.get("similarity") or 0.0), 4),
             }
@@ -68,12 +129,20 @@ def run_radar(context_text: str, project: Optional[str] = None) -> RadarResponse
     doc_ids = sorted({str(c.get("document_id")) for c in raw_chunks if c.get("document_id")})
     doc_map: dict[str, dict[str, Any]] = {}
     if doc_ids:
-        docs_res = supabase.table("documents").select("id, title, project, source_type").in_("id", doc_ids).execute()
+        docs_res = supabase.table("documents").select("*").in_("id", doc_ids).execute()
         doc_map = {str(d["id"]): d for d in (docs_res.data or [])}
 
     matched_chunks: list[dict[str, Any]] = []
     for ch in raw_chunks:
         doc = doc_map.get(str(ch.get("document_id")), {})
+        row_ws = ch.get("workspace_id") if "workspace_id" in ch else doc.get("workspace_id")
+        if row_ws is None and not include_legacy_public:
+            continue
+        if row_ws is not None and workspace_id is not None and row_ws != workspace_id:
+            continue
+        row_prov = str(ch.get("source_provider") or doc.get("source_provider") or "manual").lower()
+        if provider_filter and row_prov != provider_filter:
+            continue
         if project_filter and str(doc.get("project") or "").strip().lower() != project_filter:
             continue
         matched_chunks.append(
@@ -278,27 +347,38 @@ Return strict JSON with these exact keys:
     )
 
 
-def get_timeline(project: Optional[str] = None) -> dict[str, Any]:
+def get_timeline(
+    project: Optional[str] = None,
+    *,
+    workspace_id: Optional[str] = None,
+    include_legacy_public: bool = True,
+    source_provider: Optional[str] = None,
+) -> dict[str, Any]:
     """Return chronological memory_events enriched with card/document metadata plus memory_links."""
     supabase = require_supabase_client()
     project_filter = project.strip().lower() if project and project.strip() else None
-
-    cards_res = (
-        supabase.table("memory_cards")
-        .select("id, title, type, project, status, card_date")
-        .execute()
+    provider_filter = (
+        source_provider.strip().lower()
+        if source_provider and source_provider.strip() and source_provider.strip().lower() != "all"
+        else None
     )
-    all_cards = cards_res.data or []
+
+    cards_res = supabase.table("memory_cards").select("*").execute()
+    all_cards = [
+        c
+        for c in (cards_res.data or [])
+        if (c.get("workspace_id") is None and include_legacy_public)
+        or (workspace_id is not None and c.get("workspace_id") == workspace_id)
+    ]
     card_map = {str(c["id"]): c for c in all_cards}
 
-    if project_filter:
-        allowed_card_ids = {
-            str(c["id"])
-            for c in all_cards
-            if str(c.get("project") or "").strip().lower() == project_filter
-        }
-    else:
-        allowed_card_ids = set(card_map.keys())
+    allowed_card_ids: set[str] = set()
+    for c in all_cards:
+        if project_filter and str(c.get("project") or "").strip().lower() != project_filter:
+            continue
+        if provider_filter and str(c.get("source_provider") or "manual").lower() != provider_filter:
+            continue
+        allowed_card_ids.add(str(c["id"]))
 
     docs_res = supabase.table("documents").select("id, title").execute()
     doc_map = {str(d["id"]): d.get("title", "Unknown Document") for d in (docs_res.data or [])}
@@ -312,7 +392,7 @@ def get_timeline(project: Optional[str] = None) -> dict[str, Any]:
     enriched_events: list[dict[str, Any]] = []
     for ev in events_res.data or []:
         cid = str(ev.get("card_id", ""))
-        if project_filter and cid not in allowed_card_ids:
+        if cid not in allowed_card_ids:
             continue
         card_info = card_map.get(cid, {})
         enriched_events.append(
@@ -322,6 +402,9 @@ def get_timeline(project: Optional[str] = None) -> dict[str, Any]:
                 "card_title": card_info.get("title", "Unknown Card"),
                 "card_type": card_info.get("type", ""),
                 "card_date": str(card_info.get("card_date") or "") if card_info.get("card_date") else None,
+                "event_timestamp": card_info.get("event_timestamp"),
+                "source_provider": card_info.get("source_provider") or "manual",
+                "source_url": card_info.get("source_url"),
                 "project": card_info.get("project"),
                 "event_type": ev.get("event_type", ""),
                 "old_value": ev.get("old_value"),
@@ -334,7 +417,7 @@ def get_timeline(project: Optional[str] = None) -> dict[str, Any]:
 
     links_res = (
         supabase.table("memory_links")
-        .select("id, source_card, target_card, relation_type, explanation, created_at")
+        .select("*")
         .order("created_at", desc=True)
         .execute()
     )
@@ -342,7 +425,9 @@ def get_timeline(project: Optional[str] = None) -> dict[str, Any]:
     for lk in links_res.data or []:
         src_id = str(lk.get("source_card", ""))
         tgt_id = str(lk.get("target_card", ""))
-        if project_filter and src_id not in allowed_card_ids and tgt_id not in allowed_card_ids:
+        if src_id not in allowed_card_ids and tgt_id not in allowed_card_ids:
+            continue
+        if src_id not in card_map or tgt_id not in card_map:
             continue
         src_card = card_map.get(src_id, {})
         tgt_card = card_map.get(tgt_id, {})
@@ -351,10 +436,13 @@ def get_timeline(project: Optional[str] = None) -> dict[str, Any]:
                 "id": str(lk.get("id", "")),
                 "source_card": src_id,
                 "source_title": src_card.get("title", "Unknown Card"),
+                "source_provider_a": src_card.get("source_provider") or "manual",
                 "target_card": tgt_id,
                 "target_title": tgt_card.get("title", "Unknown Card"),
+                "source_provider_b": tgt_card.get("source_provider") or "manual",
                 "relation_type": lk.get("relation_type", ""),
                 "explanation": lk.get("explanation", ""),
+                "confidence": lk.get("confidence"),
                 "created_at": lk.get("created_at"),
             }
         )
@@ -378,27 +466,32 @@ def get_cards(
     project: Optional[str] = None,
     card_type: Optional[str] = None,
     status: Optional[str] = None,
+    *,
+    workspace_id: Optional[str] = None,
+    include_legacy_public: bool = True,
+    source_provider: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Return memory_cards enriched with source document titles and active conflict counts."""
     supabase = require_supabase_client()
-    query = (
-        supabase.table("memory_cards")
-        .select(
-            "id, type, title, summary, reasoning, solution, people, project, "
-            "card_date, status, source_chunk_id, source_quote, created_at"
-        )
-        .order("created_at", desc=True)
-    )
+    query = supabase.table("memory_cards").select("*").order("created_at", desc=True)
     if card_type and card_type.strip().lower() != "all":
         query = query.eq("type", card_type.strip().lower())
     if status and status.strip().lower() != "all":
         query = query.eq("status", status.strip().lower())
 
     res = query.execute()
-    rows = res.data or []
+    rows = [
+        {k: v for k, v in r.items() if k != "embedding"}
+        for r in (res.data or [])
+        if (r.get("workspace_id") is None and include_legacy_public)
+        or (workspace_id is not None and r.get("workspace_id") == workspace_id)
+    ]
     if project and project.strip() and project.strip().lower() != "all":
         proj_target = project.strip().lower()
         rows = [r for r in rows if str(r.get("project") or "").strip().lower() == proj_target]
+    if source_provider and source_provider.strip() and source_provider.strip().lower() != "all":
+        prov_target = source_provider.strip().lower()
+        rows = [r for r in rows if str(r.get("source_provider") or "manual").strip().lower() == prov_target]
 
     if not rows:
         return []
@@ -448,16 +541,24 @@ def get_cards(
     return enriched
 
 
-def get_documents() -> list[dict[str, Any]]:
+def get_documents(
+    *,
+    workspace_id: Optional[str] = None,
+    include_legacy_public: bool = True,
+    source_provider: Optional[str] = None,
+) -> list[dict[str, Any]]:
     """Return all ingested documents with chunk and memory card counts."""
     supabase = require_supabase_client()
-    docs_res = (
-        supabase.table("documents")
-        .select("id, title, project, source_type, uploaded_at")
-        .order("uploaded_at", desc=True)
-        .execute()
-    )
-    docs = docs_res.data or []
+    docs_res = supabase.table("documents").select("*").order("uploaded_at", desc=True).execute()
+    docs = [
+        d
+        for d in (docs_res.data or [])
+        if (d.get("workspace_id") is None and include_legacy_public)
+        or (workspace_id is not None and d.get("workspace_id") == workspace_id)
+    ]
+    if source_provider and source_provider.strip() and source_provider.strip().lower() != "all":
+        prov_target = source_provider.strip().lower()
+        docs = [d for d in docs if str(d.get("source_provider") or "manual").lower() == prov_target]
     if not docs:
         return []
 
@@ -493,23 +594,19 @@ def get_documents() -> list[dict[str, Any]]:
     return enriched
 
 
-def get_stats() -> dict[str, int]:
-    """Return high-level counts of documents, chunks, memory_cards, and conflicts."""
-    supabase = require_supabase_client()
-
-    docs_res = supabase.table("documents").select("id", count="exact").execute()
-    chunks_res = supabase.table("chunks").select("id", count="exact").execute()
-    cards_res = supabase.table("memory_cards").select("id", count="exact").execute()
-    conflicts_res = (
-        supabase.table("memory_links")
-        .select("id", count="exact")
-        .in_("relation_type", ["contradicts", "supersedes"])
-        .execute()
-    )
-
+def get_stats(
+    *,
+    workspace_id: Optional[str] = None,
+    include_legacy_public: bool = True,
+) -> dict[str, int]:
+    """Return high-level counts of documents, chunks, memory_cards, and conflicts scoped to workspace."""
+    docs = get_documents(workspace_id=workspace_id, include_legacy_public=include_legacy_public)
+    cards = get_cards(workspace_id=workspace_id, include_legacy_public=include_legacy_public)
+    timeline = get_timeline(workspace_id=workspace_id, include_legacy_public=include_legacy_public)
     return {
-        "documents": docs_res.count if docs_res.count is not None else len(docs_res.data or []),
-        "chunks": chunks_res.count if chunks_res.count is not None else len(chunks_res.data or []),
-        "memory_cards": cards_res.count if cards_res.count is not None else len(cards_res.data or []),
-        "conflicts": conflicts_res.count if conflicts_res.count is not None else len(conflicts_res.data or []),
+        "documents": len(docs),
+        "chunks": sum(int(d.get("chunk_count") or 0) for d in docs),
+        "memory_cards": len(cards),
+        "conflicts": int(timeline.get("counts", {}).get("conflicts", 0))
+        + int(timeline.get("counts", {}).get("supersessions", 0)),
     }

@@ -27,7 +27,11 @@ DejaVu turns scattered company documents (RFCs, postmortems, meeting notes, Slac
 ### Step 3: Run Locally
 Double-click **`run_local.bat`** to launch both servers in separate windows:
 - **FastAPI Backend**: `http://127.0.0.1:8000` (Swagger docs at `http://127.0.0.1:8000/docs`)
-- **Streamlit Frontend**: `http://localhost:8501`
+- **React Web UI (Primary)**: `http://localhost:5173` (5 views: `Knowledge Hub`, `Ask DejaVu`, `DejaVu Radar`, `Timeline & Vault`, `Connected Sources`)
+- **Streamlit Backup**: `http://localhost:8501`
+
+### Database Migration (Connected Sources)
+After running [`schema.sql`](schema.sql) in the Supabase SQL Editor, any existing Supabase project upgrading to Connected Sources should also execute [`migrations/002_connected_sources.sql`](migrations/002_connected_sources.sql) cleanly (all additive and idempotent). See [`docs/connected-architecture.md`](docs/connected-architecture.md) for OAuth setup, policy gates, and Mermaid diagrams.
 
 ---
 

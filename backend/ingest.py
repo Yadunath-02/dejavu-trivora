@@ -12,6 +12,7 @@ from pypdf import PdfReader
 
 from backend.ai import embed_texts_batch, generate_json
 from backend.db import require_supabase_client
+from backend.db_compat import is_missing_relation_or_column
 from backend.models import CollisionSummary, IngestResponse
 
 VALID_CARD_TYPES = {"decision", "incident", "lesson", "architecture", "policy"}
@@ -313,6 +314,7 @@ def _find_existing_duplicate(
     title: str,
     project: Optional[str],
     chunk_records: list[dict[str, Any]],
+    workspace_id: Optional[str] = None,
 ) -> Optional[IngestResponse]:
     """Return an existing IngestResponse if an identical document has already been indexed."""
     clean_title = title.strip()
@@ -322,15 +324,17 @@ def _find_existing_duplicate(
 
     docs_res = (
         supabase.table("documents")
-        .select("id, title, project, source_type, uploaded_at")
+        .select("*")
         .eq("title", clean_title)
         .order("uploaded_at", desc=True)
-        .limit(5)
+        .limit(8)
         .execute()
     )
     first_chunk_norm = _normalize_ws(chunk_records[0]["text"])
 
     for doc in docs_res.data or []:
+        if workspace_id is not None and doc.get("workspace_id") != workspace_id:
+            continue
         doc_proj = str(doc.get("project") or "").strip().lower()
         if doc_proj != clean_project:
             continue
@@ -522,16 +526,38 @@ def _run_collision_checks(
     document_id: str,
     new_card_row: dict[str, Any],
     card_embedding: list[float],
+    workspace_id: Optional[str] = None,
+    include_legacy_public: bool = True,
 ) -> tuple[int, list[CollisionSummary]]:
-    """Compare a newly inserted memory card against existing cards via match_memory_cards."""
+    """Compare a newly inserted memory card against workspace-scoped existing cards."""
     links_created = 0
     collisions: list[CollisionSummary] = []
 
-    rpc_res = supabase.rpc(
-        "match_memory_cards",
-        {"query_embedding": card_embedding, "match_count": 5},
-    ).execute()
-    candidates = rpc_res.data or []
+    candidates: list[dict[str, Any]] = []
+    if workspace_id:
+        try:
+            rpc_res = supabase.rpc(
+                "match_memory_cards_scoped",
+                {
+                    "query_embedding": card_embedding,
+                    "match_count": 6,
+                    "target_workspace_id": workspace_id,
+                    "include_legacy_public": include_legacy_public,
+                    "filter_source_provider": None,
+                },
+            ).execute()
+            candidates = rpc_res.data or []
+        except Exception as exc:
+            if not is_missing_relation_or_column(exc):
+                raise
+            candidates = []
+
+    if not candidates:
+        rpc_res = supabase.rpc(
+            "match_memory_cards",
+            {"query_embedding": card_embedding, "match_count": 8},
+        ).execute()
+        candidates = rpc_res.data or []
 
     new_card_id = str(new_card_row["id"])
     seen_targets: set[str] = set()
@@ -539,6 +565,11 @@ def _run_collision_checks(
     for cand in candidates:
         cand_id = str(cand.get("id", ""))
         similarity = float(cand.get("similarity") or 0.0)
+        cand_ws = cand.get("workspace_id")
+        if workspace_id is not None and cand_ws is not None and cand_ws != workspace_id:
+            continue
+        if workspace_id is None and cand_ws is not None:
+            continue
         if (
             not cand_id
             or cand_id == new_card_id
@@ -555,14 +586,36 @@ def _run_collision_checks(
         if rel_type == "none":
             continue
 
-        supabase.table("memory_links").insert(
-            {
-                "source_card": new_card_id,
-                "target_card": cand_id,
-                "relation_type": rel_type,
-                "explanation": explanation,
-            }
-        ).execute()
+        link_payload: dict[str, Any] = {
+            "source_card": new_card_id,
+            "target_card": cand_id,
+            "relation_type": rel_type,
+            "explanation": explanation,
+        }
+        if workspace_id:
+            link_payload.update(
+                {
+                    "workspace_id": workspace_id,
+                    "reason": explanation,
+                    "confidence": round(similarity, 4),
+                    "source_provider_a": new_card_row.get("source_provider") or "manual",
+                    "source_provider_b": cand.get("source_provider") or "manual",
+                }
+            )
+        try:
+            supabase.table("memory_links").insert(link_payload).execute()
+        except Exception as exc:
+            if is_missing_relation_or_column(exc):
+                supabase.table("memory_links").insert(
+                    {
+                        "source_card": new_card_id,
+                        "target_card": cand_id,
+                        "relation_type": rel_type,
+                        "explanation": explanation,
+                    }
+                ).execute()
+            else:
+                raise
         links_created += 1
 
         if rel_type == "supersedes":
@@ -612,6 +665,14 @@ def _ingest_pages(
     pages: list[tuple[int, str]],
     source_type: str,
     project: Optional[str],
+    *,
+    workspace_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
+    source_provider: str = "manual",
+    source_record_id: Optional[str] = None,
+    source_url: Optional[str] = None,
+    visibility: str = "workspace",
+    event_timestamp: Optional[str] = None,
 ) -> IngestResponse:
     """Persist document, chunks, extracted Memory Cards, and collision links."""
     supabase = require_supabase_client()
@@ -629,29 +690,40 @@ def _ingest_pages(
         title=clean_title,
         project=clean_project,
         chunk_records=chunk_records,
+        workspace_id=workspace_id,
     )
     if duplicate is not None:
         return duplicate
 
-    # 1. Insert parent document row
-    doc_res = (
-        supabase.table("documents")
-        .insert(
-            {
-                "title": clean_title,
-                "project": clean_project,
-                "source_type": clean_source_type,
-            }
-        )
-        .execute()
-    )
+    # 1. Insert parent document row (gracefully fallback if migration 002 columns aren't applied yet)
+    doc_payload_base = {
+        "title": clean_title,
+        "project": clean_project,
+        "source_type": clean_source_type,
+    }
+    doc_payload_full = {
+        **doc_payload_base,
+        "workspace_id": workspace_id,
+        "owner_id": owner_id,
+        "source_provider": source_provider,
+        "source_record_id": source_record_id,
+        "source_url": source_url,
+        "visibility": visibility,
+    }
+    try:
+        doc_res = supabase.table("documents").insert(doc_payload_full).execute()
+    except Exception as exc:
+        if is_missing_relation_or_column(exc):
+            doc_res = supabase.table("documents").insert(doc_payload_base).execute()
+        else:
+            raise
     if not doc_res.data:
         raise RuntimeError("Failed to insert document into database.")
     document_id = str(doc_res.data[0]["id"])
 
     # 2. Batch-embed chunks and insert into Supabase
     chunk_embeddings = embed_texts_batch([ch["text"] for ch in chunk_records])
-    chunk_rows_to_insert = [
+    chunk_rows_base = [
         {
             "document_id": document_id,
             "text": ch["text"],
@@ -660,12 +732,28 @@ def _ingest_pages(
         }
         for ch, emb in zip(chunk_records, chunk_embeddings)
     ]
+    chunk_rows_full = [
+        {
+            **base_row,
+            "workspace_id": workspace_id,
+            "owner_id": owner_id,
+            "source_provider": source_provider,
+            "visibility": visibility,
+        }
+        for base_row in chunk_rows_base
+    ]
 
     inserted_chunks: list[dict[str, Any]] = []
     batch_insert_size = 50
-    for i in range(0, len(chunk_rows_to_insert), batch_insert_size):
-        slice_rows = chunk_rows_to_insert[i : i + batch_insert_size]
-        res = supabase.table("chunks").insert(slice_rows).execute()
+    for i in range(0, len(chunk_rows_full), batch_insert_size):
+        slice_rows = chunk_rows_full[i : i + batch_insert_size]
+        try:
+            res = supabase.table("chunks").insert(slice_rows).execute()
+        except Exception as exc:
+            if is_missing_relation_or_column(exc):
+                res = supabase.table("chunks").insert(chunk_rows_base[i : i + batch_insert_size]).execute()
+            else:
+                raise
         for offset, inserted_row in enumerate(res.data or []):
             inserted_row["chunk_index"] = chunk_records[i + offset]["chunk_index"]
             inserted_chunks.append(inserted_row)
@@ -733,13 +821,32 @@ def _ingest_pages(
     all_collisions: list[CollisionSummary] = []
 
     for payload, card_embedding in zip(prepared_cards, card_embeddings):
-        card_res = supabase.table("memory_cards").insert({**payload, "embedding": card_embedding}).execute()
+        full_card_payload = {
+            **payload,
+            "workspace_id": workspace_id,
+            "owner_id": owner_id,
+            "source_provider": source_provider,
+            "source_record_id": source_record_id,
+            "source_url": source_url,
+            "visibility": visibility,
+            "event_timestamp": event_timestamp,
+            "embedding": card_embedding,
+        }
+        try:
+            card_res = supabase.table("memory_cards").insert(full_card_payload).execute()
+        except Exception as exc:
+            if is_missing_relation_or_column(exc):
+                card_res = supabase.table("memory_cards").insert({**payload, "embedding": card_embedding}).execute()
+            else:
+                raise
         if not card_res.data:
             continue
 
         inserted_card = card_res.data[0]
         clean_card = {k: v for k, v in inserted_card.items() if k != "embedding"}
         clean_card["source_document_title"] = clean_title
+        clean_card.setdefault("source_provider", source_provider)
+        clean_card.setdefault("workspace_id", workspace_id)
         created_cards.append(clean_card)
 
         supabase.table("memory_events").insert(
@@ -757,6 +864,8 @@ def _ingest_pages(
             document_id=document_id,
             new_card_row=clean_card,
             card_embedding=card_embedding,
+            workspace_id=workspace_id,
+            include_legacy_public=(workspace_id is None),
         )
         total_links_created += links_count
         all_collisions.extend(card_collisions)
@@ -774,14 +883,8 @@ def _ingest_pages(
     )
 
 
-def ingest_file(
-    title: str,
-    filename: str,
-    content_bytes: bytes,
-    source_type: str = "document",
-    project: Optional[str] = None,
-) -> IngestResponse:
-    """Ingest any supported document, spreadsheet, code, or text file."""
+def extract_pages_from_upload(filename: str, content_bytes: bytes) -> list[tuple[int, str]]:
+    """Extract normalized `(page, text)` tuples from any supported uploaded or synced file."""
     if not content_bytes:
         raise ValueError("The uploaded file is empty.")
     if len(content_bytes) > MAX_FILE_SIZE_BYTES:
@@ -794,20 +897,34 @@ def ingest_file(
         )
 
     if ext == ".pdf":
-        pages = extract_pages_from_pdf(content_bytes)
-    elif ext == ".docx":
-        pages = extract_pages_from_docx(content_bytes)
-    elif ext == ".csv":
-        pages = extract_pages_from_csv(content_bytes)
-    elif ext in {".xlsx", ".xlsm"}:
-        pages = extract_pages_from_xlsx(content_bytes)
-    elif ext == ".xls":
-        pages = extract_pages_from_xls(content_bytes)
-    elif ext == ".json":
-        pages = extract_pages_from_json(content_bytes)
-    else:
-        decoded = _decode_text_bytes(content_bytes)
-        pages = extract_pages_from_text(decoded)
+        return extract_pages_from_pdf(content_bytes)
+    if ext == ".docx":
+        return extract_pages_from_docx(content_bytes)
+    if ext == ".csv":
+        return extract_pages_from_csv(content_bytes)
+    if ext in {".xlsx", ".xlsm"}:
+        return extract_pages_from_xlsx(content_bytes)
+    if ext == ".xls":
+        return extract_pages_from_xls(content_bytes)
+    if ext == ".json":
+        return extract_pages_from_json(content_bytes)
+    decoded = _decode_text_bytes(content_bytes)
+    return extract_pages_from_text(decoded)
+
+
+def ingest_file(
+    title: str,
+    filename: str,
+    content_bytes: bytes,
+    source_type: str = "document",
+    project: Optional[str] = None,
+    *,
+    workspace_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
+    source_provider: str = "manual",
+) -> IngestResponse:
+    """Ingest any supported document, spreadsheet, code, or text file."""
+    pages = extract_pages_from_upload(filename, content_bytes)
 
     resolved_title = (title or "").strip() or (filename or "Untitled Document")
     return _ingest_pages(
@@ -815,6 +932,9 @@ def ingest_file(
         pages=pages,
         source_type=source_type,
         project=project,
+        workspace_id=workspace_id,
+        owner_id=owner_id,
+        source_provider=source_provider,
     )
 
 
@@ -823,8 +943,16 @@ def ingest_raw_text(
     text: str,
     source_type: str = "meeting_notes",
     project: Optional[str] = None,
+    *,
+    workspace_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
+    source_provider: str = "manual",
+    source_record_id: Optional[str] = None,
+    source_url: Optional[str] = None,
+    visibility: str = "workspace",
+    event_timestamp: Optional[str] = None,
 ) -> IngestResponse:
-    """Ingest pasted notes, Slack threads, or raw text."""
+    """Ingest pasted notes, Slack threads, external synced records, or raw text."""
     pages = extract_pages_from_text(text)
     if not pages:
         raise ValueError("Text content must not be empty.")
@@ -833,4 +961,11 @@ def ingest_raw_text(
         pages=pages,
         source_type=source_type,
         project=project,
+        workspace_id=workspace_id,
+        owner_id=owner_id,
+        source_provider=source_provider,
+        source_record_id=source_record_id,
+        source_url=source_url,
+        visibility=visibility,
+        event_timestamp=event_timestamp,
     )

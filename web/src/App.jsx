@@ -2,27 +2,39 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Menu } from "lucide-react";
 import MemoryCardModal from "./components/MemoryCardModal";
 import Sidebar, { DejaVuLogo } from "./components/Sidebar";
-import { fetchCards, fetchDocuments, fetchStats, fetchTimeline } from "./lib/api";
+import {
+  deleteConversation,
+  fetchCards,
+  fetchConversations,
+  fetchConversationTurns,
+  fetchDocuments,
+  fetchStats,
+  fetchTimeline,
+} from "./lib/api";
 import DevInspector from "./pages/DevInspector";
 import AskView from "./views/AskView";
+import ConnectedSourcesView from "./views/ConnectedSourcesView";
 import KnowledgeHubView from "./views/KnowledgeHubView";
 import RadarView from "./views/RadarView";
 import TimelineVaultView from "./views/TimelineVaultView";
 
 const SESSION_STORAGE_KEY = "dejavu_session_id";
 
+function createFreshSessionId() {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 function getOrCreateSessionId() {
   try {
     const existing = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (existing) return existing;
-    const created =
-      typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `session-${Date.now()}`;
+    const created = createFreshSessionId();
     window.sessionStorage.setItem(SESSION_STORAGE_KEY, created);
     return created;
   } catch {
-    return `session-${Date.now()}`;
+    return createFreshSessionId();
   }
 }
 
@@ -39,7 +51,8 @@ export default function App() {
 }
 
 function MainWorkspace() {
-  const [activeTab, setActiveTab] = useState("hub");
+  const [activeTab, setActiveTab] = useState("ask");
+  const [oauthBanner, setOauthBanner] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [stats, setStats] = useState(null);
@@ -59,6 +72,16 @@ function MainWorkspace() {
 
   const [qaSessionId, setQaSessionId] = useState(getOrCreateSessionId);
   const [qaHistory, setQaHistory] = useState([]);
+  const [conversations, setConversations] = useState([]);
+
+  const refreshConversationsList = useCallback(async () => {
+    try {
+      const list = await fetchConversations();
+      setConversations(list);
+    } catch {
+      // Ignore sidebar refresh errors
+    }
+  }, []);
 
   const loadWorkspaceOverview = useCallback(async () => {
     setStatsLoading(true);
@@ -67,11 +90,12 @@ function MainWorkspace() {
     setDocsError(false);
 
     try {
-      const [statsRes, docsRes, cardsRes, tlRes] = await Promise.allSettled([
+      const [statsRes, docsRes, cardsRes, tlRes, convRes] = await Promise.allSettled([
         fetchStats(),
         fetchDocuments(),
         fetchCards(),
         fetchTimeline(),
+        fetchConversations(),
       ]);
 
       if (statsRes.status === "fulfilled") {
@@ -94,6 +118,10 @@ function MainWorkspace() {
         setTimelineLinks(tlRes.value?.links || []);
       }
 
+      if (convRes.status === "fulfilled") {
+        setConversations(convRes.value);
+      }
+
       setWorkspaceVersion((v) => v + 1);
     } finally {
       setStatsLoading(false);
@@ -102,6 +130,24 @@ function MainWorkspace() {
   }, []);
 
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get("tab");
+      const oauthProvider = params.get("oauth_provider");
+      const oauthStatus = params.get("oauth_status");
+      if (tab === "sources") setActiveTab("sources");
+      if (oauthProvider && oauthStatus) {
+        setOauthBanner({
+          provider: oauthProvider,
+          status: oauthStatus,
+          account: params.get("account") || "",
+          message: params.get("oauth_message") || "",
+        });
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch {
+      // Ignore query parsing errors
+    }
     loadWorkspaceOverview();
   }, [loadWorkspaceOverview]);
 
@@ -128,14 +174,36 @@ function MainWorkspace() {
   function handleClearChat() {
     setQaHistory([]);
     try {
-      const nextId =
-        typeof crypto !== "undefined" && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `session-${Date.now()}`;
+      const nextId = createFreshSessionId();
       window.sessionStorage.setItem(SESSION_STORAGE_KEY, nextId);
       setQaSessionId(nextId);
     } catch {
       // Ignore storage errors
+    }
+    setActiveTab("ask");
+  }
+
+  async function handleSelectConversation(targetSessionId) {
+    try {
+      const turns = await fetchConversationTurns(targetSessionId);
+      setQaSessionId(targetSessionId);
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, targetSessionId);
+      setQaHistory(turns);
+      setActiveTab("ask");
+    } catch {
+      // Ignore restore errors
+    }
+  }
+
+  async function handleDeleteConversation(targetSessionId) {
+    try {
+      await deleteConversation(targetSessionId);
+      setConversations((prev) => prev.filter((c) => c.session_id !== targetSessionId));
+      if (targetSessionId === qaSessionId) {
+        handleClearChat();
+      }
+    } catch {
+      // Ignore delete errors
     }
   }
 
@@ -148,6 +216,11 @@ function MainWorkspace() {
         statsLoading={statsLoading}
         statsError={statsError}
         onRefreshStats={loadWorkspaceOverview}
+        conversations={conversations}
+        activeSessionId={qaSessionId}
+        onNewChat={handleClearChat}
+        onSelectConversation={handleSelectConversation}
+        onDeleteConversation={handleDeleteConversation}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -192,6 +265,8 @@ function MainWorkspace() {
               history={qaHistory}
               setHistory={setQaHistory}
               onClearChat={handleClearChat}
+              onConversationUpdated={refreshConversationsList}
+              onRefreshWorkspace={loadWorkspaceOverview}
               onGoToHub={() => setActiveTab("hub")}
             />
           )}
@@ -208,6 +283,13 @@ function MainWorkspace() {
               projects={projects}
               workspaceVersion={workspaceVersion}
               onSelectCard={handleOpenCard}
+            />
+          )}
+          {activeTab === "sources" && (
+            <ConnectedSourcesView
+              oauthBanner={oauthBanner}
+              onDismissOauthBanner={() => setOauthBanner(null)}
+              onRefreshWorkspace={loadWorkspaceOverview}
             />
           )}
         </main>

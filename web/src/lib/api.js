@@ -60,6 +60,7 @@ async function request(path, options = {}, { onSlow, retryOnTransient = false } 
 
     try {
       const response = await fetch(`${API_BASE}${path}`, {
+        credentials: "include",
         ...options,
         signal: controller.signal,
       });
@@ -117,6 +118,9 @@ function normalizeCard(card) {
     status: String(card.status || "active").toLowerCase(),
     source_quote: String(card.source_quote || ""),
     source_document_title: String(card.source_document_title || ""),
+    source_provider: String(card.source_provider || "manual"),
+    source_url: card.source_url ? String(card.source_url) : "",
+    event_timestamp: card.event_timestamp ? String(card.event_timestamp) : "",
     conflict_count: Number(card.conflict_count || 0),
     has_conflict: Boolean(card.has_conflict),
     similarityPct:
@@ -167,29 +171,37 @@ export async function fetchStats() {
   };
 }
 
-export async function fetchDocuments() {
-  const data = await request("/documents", {}, { retryOnTransient: true });
+export async function fetchDocuments({ source_provider } = {}) {
+  const params = new URLSearchParams();
+  const cleanProvider = cleanFilterValue(source_provider);
+  if (cleanProvider) params.set("source_provider", cleanProvider);
+  const qs = params.toString();
+  const data = await request(`/documents${qs ? `?${qs}` : ""}`, {}, { retryOnTransient: true });
   const list = Array.isArray(data) ? data : Array.isArray(data?.documents) ? data.documents : [];
   return list.map((doc) => ({
     id: String(doc?.id || ""),
     title: String(doc?.title || "Untitled Document"),
     project: doc?.project ? String(doc.project) : "",
     source_type: String(doc?.source_type || "document"),
+    source_provider: String(doc?.source_provider || "manual"),
+    source_url: doc?.source_url ? String(doc.source_url) : "",
     uploaded_at: doc?.uploaded_at ? String(doc.uploaded_at) : "",
     chunk_count: Number(doc?.chunk_count || 0),
     card_count: Number(doc?.card_count || 0),
   }));
 }
 
-export async function fetchCards({ project, card_type, status } = {}) {
+export async function fetchCards({ project, card_type, status, source_provider } = {}) {
   const params = new URLSearchParams();
   const cleanProject = cleanFilterValue(project);
   const cleanType = cleanFilterValue(card_type);
   const cleanStatus = cleanFilterValue(status);
+  const cleanProvider = cleanFilterValue(source_provider);
 
   if (cleanProject) params.set("project", cleanProject);
   if (cleanType) params.set("card_type", cleanType);
   if (cleanStatus) params.set("status", cleanStatus);
+  if (cleanProvider) params.set("source_provider", cleanProvider);
 
   const qs = params.toString();
   const data = await request(`/cards${qs ? `?${qs}` : ""}`, {}, { retryOnTransient: true });
@@ -197,10 +209,12 @@ export async function fetchCards({ project, card_type, status } = {}) {
   return list.map(normalizeCard).filter(Boolean);
 }
 
-export async function fetchTimeline(project) {
+export async function fetchTimeline(project, source_provider) {
   const params = new URLSearchParams();
   const cleanProject = cleanFilterValue(project);
+  const cleanProvider = cleanFilterValue(source_provider);
   if (cleanProject) params.set("project", cleanProject);
+  if (cleanProvider) params.set("source_provider", cleanProvider);
   const qs = params.toString();
   const data = await request(`/timeline${qs ? `?${qs}` : ""}`, {}, { retryOnTransient: true });
   const obj = data && typeof data === "object" ? data : {};
@@ -211,8 +225,9 @@ export async function fetchTimeline(project) {
   };
 }
 
-export async function askDejaVu({ question, session_id, project }, callbacks = {}) {
+export async function askDejaVu({ question, session_id, project, source_provider }, callbacks = {}) {
   const cleanProject = cleanFilterValue(project);
+  const cleanProvider = cleanFilterValue(source_provider);
   const data = await request(
     "/qa",
     {
@@ -222,6 +237,7 @@ export async function askDejaVu({ question, session_id, project }, callbacks = {
         question: String(question || "").trim(),
         session_id: String(session_id || "default"),
         ...(cleanProject ? { project: cleanProject } : {}),
+        ...(cleanProvider ? { source_provider: cleanProvider } : {}),
       }),
     },
     callbacks
@@ -235,6 +251,8 @@ export async function askDejaVu({ question, session_id, project }, callbacks = {
         page: Number(c?.page || 1),
         quote: String(c?.quote || c?.source_quote || ""),
         source_type: String(c?.source_type || "document"),
+        source_provider: String(c?.source_provider || "manual"),
+        source_url: c?.source_url ? String(c.source_url) : "",
         similarityPct: normalizeSimilarityPct(c?.similarity),
         chunk_id: c?.chunk_id ? String(c.chunk_id) : "",
         full_text: String(c?.full_text || ""),
@@ -244,8 +262,15 @@ export async function askDejaVu({ question, session_id, project }, callbacks = {
   return {
     question: String(obj.question || question || ""),
     answer: String(obj.answer || ""),
-    evidence_status: String(obj.evidence_status || "insufficient").toLowerCase(),
+    evidence_status: String(obj.evidence_status || obj.evidence_sufficiency || "insufficient").toLowerCase(),
+    evidence_sufficiency: String(obj.evidence_sufficiency || obj.evidence_status || "insufficient").toLowerCase(),
     confidence_note: String(obj.confidence_note || ""),
+    proactive_insight: String(obj.proactive_insight || ""),
+    suggested_followups: Array.isArray(obj.suggested_followups)
+      ? obj.suggested_followups.filter(Boolean).map(String)
+      : [],
+    resolved_query: obj.resolved_query ? String(obj.resolved_query) : "",
+    session_id: obj.session_id ? String(obj.session_id) : String(session_id || ""),
     citations,
     conflicts_found: Array.isArray(obj.conflicts_found)
       ? obj.conflicts_found.filter(Boolean).map(String)
@@ -256,8 +281,9 @@ export async function askDejaVu({ question, session_id, project }, callbacks = {
   };
 }
 
-export async function scanRadar({ context_text, project }, callbacks = {}) {
+export async function scanRadar({ context_text, project, source_provider }, callbacks = {}) {
   const cleanProject = cleanFilterValue(project);
+  const cleanProvider = cleanFilterValue(source_provider);
   const data = await request(
     "/radar",
     {
@@ -266,6 +292,7 @@ export async function scanRadar({ context_text, project }, callbacks = {}) {
       body: JSON.stringify({
         context_text: String(context_text || "").trim(),
         ...(cleanProject ? { project: cleanProject } : {}),
+        ...(cleanProvider ? { source_provider: cleanProvider } : {}),
       }),
     },
     callbacks
@@ -365,4 +392,97 @@ export async function fetchDevChunks({ document_id, limit = 100 } = {}) {
 
 export function fetchDocumentChunks({ document_id, limit = 200 } = {}) {
   return fetchDevChunks({ document_id, limit });
+}
+
+// Connected Apps APIs (Direct API Key / Token)
+
+export function fetchIntegrationsStatus() {
+  return request("/integrations/status", {}, { retryOnTransient: true });
+}
+
+export function fetchIntegrationsOverview() {
+  return fetchIntegrationsStatus();
+}
+
+export function connectProviderWithKey(provider, apiKey) {
+  return request(`/integrations/${encodeURIComponent(provider)}/connect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: String(apiKey || "").trim() }),
+  });
+}
+
+export function disconnectProvider(provider) {
+  return request(`/integrations/${encodeURIComponent(provider)}/disconnect`, { method: "POST" });
+}
+
+export function syncProviderNow(provider) {
+  return request(`/integrations/${encodeURIComponent(provider)}/sync`, {
+    method: "POST",
+  });
+}
+
+// Multi-turn Conversation Threads APIs
+
+export async function fetchConversations(limit = 30) {
+  const data = await request(`/conversations?limit=${limit}`, {}, { retryOnTransient: true });
+  return Array.isArray(data) ? data : [];
+}
+
+export async function fetchConversationTurns(sessionId) {
+  const data = await request(`/conversations/${encodeURIComponent(sessionId)}`, {}, { retryOnTransient: true });
+  const list = Array.isArray(data) ? data : [];
+  return list.map((turn) => ({
+    question: String(turn?.question || ""),
+    answer: String(turn?.answer || ""),
+    evidence_status: String(turn?.evidence_status || "partial").toLowerCase(),
+    evidence_sufficiency: String(turn?.evidence_sufficiency || turn?.evidence_status || "partial").toLowerCase(),
+    confidence_note: String(turn?.confidence_note || ""),
+    proactive_insight: String(turn?.proactive_insight || ""),
+    suggested_followups: Array.isArray(turn?.suggested_followups) ? turn.suggested_followups : [],
+    citations: Array.isArray(turn?.citations)
+      ? turn.citations.map((c, idx) => ({
+          ref: Number(c?.ref ?? idx + 1),
+          doc_title: String(c?.doc_title || "Untitled Document"),
+          page: Number(c?.page || 1),
+          quote: String(c?.quote || ""),
+          source_type: String(c?.source_type || "document"),
+          source_provider: String(c?.source_provider || "manual"),
+          source_url: c?.source_url ? String(c.source_url) : "",
+          similarityPct: normalizeSimilarityPct(c?.similarity),
+          chunk_id: c?.chunk_id ? String(c.chunk_id) : "",
+          full_text: String(c?.full_text || ""),
+        }))
+      : [],
+    conflicts_found: Array.isArray(turn?.conflicts_found) ? turn.conflicts_found : [],
+    related_people: Array.isArray(turn?.related_people) ? turn.related_people : [],
+  }));
+}
+
+export function deleteConversation(sessionId) {
+  return request(`/conversations/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+}
+
+export function fetchSyncJobs(limit = 20) {
+  return request(`/sync/jobs?limit=${limit}`, {}, { retryOnTransient: true });
+}
+
+export function fetchProviderRecords(provider, limit = 40) {
+  return request(`/integrations/${encodeURIComponent(provider)}/records?limit=${limit}`);
+}
+
+export function fetchRadarAlerts(status = "all") {
+  return request(`/alerts?status=${encodeURIComponent(status)}`, {}, { retryOnTransient: true });
+}
+
+export function updateRadarAlertStatus(alertId, status) {
+  return request(`/alerts/${encodeURIComponent(alertId)}/status`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function fetchRelationshipGraph() {
+  return request("/graph", {}, { retryOnTransient: true });
 }
