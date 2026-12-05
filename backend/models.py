@@ -1,54 +1,86 @@
 """Shared Pydantic schemas for DejaVu API endpoints and internal pipelines."""
 
 from datetime import date, datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 
-EvidenceStatus = Literal["sufficient", "partial", "insufficient", "conflicting"]
+EvidenceStatus = Literal["sufficient", "partial", "insufficient"]
 MemoryStatus = Literal["active", "superseded", "resolved", "archived"]
-AlertSeverity = Literal["low", "medium", "high"]
+RiskLevel = Literal["high", "medium", "low"]
+AlertSeverity = Literal["collision", "warning", "past_solution", "context"]
 
 
 class MemoryCard(BaseModel):
     """Structured organizational memory unit extracted from source documents."""
 
     id: Optional[UUID] = None
-    type: str = Field(..., description="Card category, e.g. decision, incident, lesson, policy")
+    type: str = Field(..., description="One of: decision, incident, lesson, architecture, policy")
     title: str
     summary: str
-    reasoning: Optional[str] = None
-    solution: Optional[str] = None
+    reasoning: Optional[str] = ""
+    solution: Optional[str] = ""
     people: list[str] = Field(default_factory=list)
     project: Optional[str] = None
     card_date: Optional[date] = None
     status: str = "active"
     source_chunk_id: Optional[UUID] = None
-    source_quote: Optional[str] = None
+    source_quote: Optional[str] = ""
     created_at: Optional[datetime] = None
 
 
-class Citation(BaseModel):
-    """Grounded citation linking a claim back to a specific source chunk or card."""
+class IngestTextRequest(BaseModel):
+    """JSON payload for ingesting pasted notes, Slack threads, or raw text."""
 
-    document_id: Optional[UUID] = None
-    document_title: Optional[str] = None
-    chunk_id: Optional[UUID] = None
-    card_id: Optional[UUID] = None
-    page: Optional[int] = None
-    source_quote: str
-    similarity: Optional[float] = None
+    title: str = Field(..., min_length=1)
+    project: Optional[str] = None
+    source_type: str = "meeting_notes"
+    text: str = Field(..., min_length=1)
+
+
+class CollisionSummary(BaseModel):
+    """Collision or supersession link detected during ingestion."""
+
+    relation_type: str
+    explanation: str
+    source_card_id: Optional[str] = None
+    source_card_title: str = ""
+    target_card_id: Optional[str] = None
+    target_card_title: str = ""
+    similarity: float = 0.0
+
+
+class IngestResponse(BaseModel):
+    """Summary returned after ingesting a file or raw text document."""
+
+    document_id: str
+    title: str
+    chunks_created: int = 0
+    cards_created: int = 0
+    cards: list[dict[str, Any]] = Field(default_factory=list)
+    links_created: int = 0
+    collisions: list[CollisionSummary] = Field(default_factory=list)
+
+
+class Citation(BaseModel):
+    """Grounded citation linking a claim back to a retrieved source chunk."""
+
+    ref: int = 1
+    doc_title: str = "Unknown Document"
+    page: int = 1
+    quote: str = ""
+    source_type: str = ""
+    similarity: float = 0.0
 
 
 class QARequest(BaseModel):
-    """Input payload for the /ask endpoint."""
+    """Input payload for POST /qa."""
 
     question: str = Field(..., min_length=1)
-    session_id: str = "default"
+    session_id: Optional[str] = "default"
     project: Optional[str] = None
-    top_k: int = Field(default=5, ge=1, le=20)
 
 
 class QAResponse(BaseModel):
@@ -57,30 +89,41 @@ class QAResponse(BaseModel):
     question: str
     answer: str
     evidence_status: EvidenceStatus
+    confidence_note: str = ""
     citations: list[Citation] = Field(default_factory=list)
-    related_cards: list[MemoryCard] = Field(default_factory=list)
+    conflicts_found: list[str] = Field(default_factory=list)
+    related_people: list[str] = Field(default_factory=list)
 
 
-class RadarAlert(BaseModel):
-    """Proactive DejaVu Radar collision, contradiction, or staleness alert."""
+class RadarRequest(BaseModel):
+    """Input payload for POST /radar."""
 
-    id: Optional[UUID] = None
-    alert_type: str = Field(..., description="collision, contradiction, supersession, or risk")
-    severity: AlertSeverity = "medium"
+    context_text: str = Field(..., min_length=1)
+    project: Optional[str] = None
+
+
+class RadarAlertItem(BaseModel):
+    """Individual proactive alert surfaced by DejaVu Radar."""
+
+    severity: AlertSeverity = "context"
     title: str
-    explanation: str
-    source_card_id: Optional[UUID] = None
-    target_card_id: Optional[UUID] = None
-    similarity: Optional[float] = None
-    created_at: Optional[datetime] = None
+    detail: str
+    card_title: str = ""
+    source_quote: str = ""
 
 
-class IngestResponse(BaseModel):
-    """Summary returned after ingesting a document."""
+class ExpertRecommendation(BaseModel):
+    """Teammate or team recommended for consultation based on memory cards."""
 
-    document_id: Optional[UUID] = None
-    title: str
-    chunks_created: int = 0
-    cards_extracted: int = 0
-    radar_alerts: list[RadarAlert] = Field(default_factory=list)
-    message: str = "Ingestion stub executed."
+    name: str
+    reason: str
+
+
+class RadarResponse(BaseModel):
+    """Proactive risk and memory discovery response from POST /radar."""
+
+    risk_level: RiskLevel = "low"
+    summary: str
+    alerts: list[RadarAlertItem] = Field(default_factory=list)
+    experts_to_consult: list[ExpertRecommendation] = Field(default_factory=list)
+    matched_cards: list[dict[str, Any]] = Field(default_factory=list)

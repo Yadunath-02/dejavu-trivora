@@ -8,7 +8,7 @@ echo   TRIVORA 2026 - Project Echo | One-Click Windows Setup
 echo ============================================================
 echo.
 
-echo [1/6] Checking Python 3.10+ installation...
+echo [1/7] Checking Python 3.10+ installation...
 set "PYTHON_CMD="
 python --version >nul 2>&1
 if !errorlevel! equ 0 (
@@ -41,7 +41,7 @@ if not defined PYTHON_CMD (
 for /f "delims=" %%v in ('!PYTHON_CMD! --version 2^>^&1') do echo       Found %%v using "!PYTHON_CMD!"
 echo.
 
-echo [2/6] Setting up virtual environment (.venv)...
+echo [2/7] Setting up virtual environment (.venv)...
 if not exist ".venv\Scripts\python.exe" (
     !PYTHON_CMD! -m venv .venv
     if !errorlevel! neq 0 (
@@ -57,7 +57,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 echo.
 
-echo [3/6] Upgrading pip, setuptools, and wheel...
+echo [3/7] Upgrading pip, setuptools, and wheel...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip setuptools wheel
 if !errorlevel! neq 0 (
     echo.
@@ -69,7 +69,7 @@ if !errorlevel! neq 0 (
 )
 echo.
 
-echo [4/6] Installing backend and frontend dependencies...
+echo [4/7] Installing backend and frontend dependencies...
 ".venv\Scripts\python.exe" -m pip install -r backend\requirements.txt -r frontend\requirements.txt
 if !errorlevel! neq 0 (
     echo.
@@ -81,7 +81,7 @@ if !errorlevel! neq 0 (
 )
 echo.
 
-echo [5/6] Checking .env configuration...
+echo [5/7] Checking .env configuration...
 if not exist ".env" (
     if exist ".env.example" (
         copy /Y ".env.example" ".env" >nul
@@ -101,14 +101,34 @@ if not exist ".env" (
 )
 echo.
 
-echo [6/6] Verifying installed packages...
-".venv\Scripts\python.exe" -c "import fastapi, uvicorn, streamlit, supabase, google.genai, pypdf, pydantic, dotenv, requests; print('      All required packages imported successfully!')"
+echo [6/7] Verifying installed Python packages...
+".venv\Scripts\python.exe" -c "import fastapi, uvicorn, streamlit, supabase, google.genai, pypdf, pydantic, dotenv, requests; print('      All required Python packages imported successfully!')"
 if !errorlevel! neq 0 (
     echo.
     echo [ERROR] Dependency verification failed. Some packages could not be imported.
     echo.
     pause
     exit /b 1
+)
+echo.
+
+echo [7/7] Checking Node.js and installing web frontend dependencies...
+where node >nul 2>&1
+if !errorlevel! equ 0 (
+    for /f "delims=" %%n in ('node -v 2^>^&1') do echo       Found Node.js %%n
+    if exist "web\package.json" (
+        pushd web
+        call npm install
+        if !errorlevel! neq 0 (
+            echo [WARNING] npm install inside web\ returned an error. You can retry manually with: cd web ^&^& npm install
+        ) else (
+            echo       Installed web\ node_modules successfully.
+        )
+        popd
+    )
+) else (
+    echo       [NOTE] Node.js was not found on PATH.
+    echo       Python backend + Streamlit backup are ready; install Node.js 18+ to run the React web UI in web\.
 )
 
 echo.

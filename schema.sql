@@ -102,9 +102,9 @@ CREATE INDEX IF NOT EXISTS idx_memory_cards_embedding
 -- 4. Vector Similarity Search RPC Functions (Cosine Distance <=>)
 -- ============================================================================
 
-CREATE OR REPLACE FUNCTION match_chunks(
+CREATE OR REPLACE FUNCTION public.match_chunks(
     query_embedding VECTOR(768),
-    match_count INT DEFAULT 5
+    match_count INT DEFAULT 6
 )
 RETURNS TABLE (
     id UUID,
@@ -122,15 +122,15 @@ AS $$
         c.text,
         c.page,
         1 - (c.embedding <=> query_embedding) AS similarity
-    FROM chunks c
+    FROM public.chunks c
     WHERE c.embedding IS NOT NULL
     ORDER BY c.embedding <=> query_embedding ASC
     LIMIT match_count;
 $$;
 
-CREATE OR REPLACE FUNCTION match_memory_cards(
+CREATE OR REPLACE FUNCTION public.match_memory_cards(
     query_embedding VECTOR(768),
-    match_count INT DEFAULT 5
+    match_count INT DEFAULT 6
 )
 RETURNS TABLE (
     id UUID,
@@ -164,8 +164,26 @@ AS $$
         m.source_chunk_id,
         m.source_quote,
         1 - (m.embedding <=> query_embedding) AS similarity
-    FROM memory_cards m
+    FROM public.memory_cards m
     WHERE m.embedding IS NOT NULL
     ORDER BY m.embedding <=> query_embedding ASC
     LIMIT match_count;
 $$;
+
+-- ============================================================================
+-- 5. Permissions for Supabase service_role
+-- ============================================================================
+
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT ALL ON SEQUENCES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT EXECUTE ON FUNCTIONS TO service_role;
+
+NOTIFY pgrst, 'reload schema';

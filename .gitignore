@@ -15,7 +15,13 @@ __pycache__/
 .env
 .env.local
 .env.*.local
+web/.env
+web/.env.local
 .streamlit/secrets.toml
+
+# Frontend (Vite / React)
+web/node_modules/
+web/dist/
 
 # Logs & OS artifacts
 *.log
