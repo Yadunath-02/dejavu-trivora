@@ -613,6 +613,16 @@ Return strict JSON with these exact keys:
             llm_res["confidence_note"] = "Retrieved directly from matching team records."
     if not answer_text:
         status = "insufficient"
+
+    if status == "insufficient" and _is_mail_or_recency_query(cleaned_question):
+        live_mail_resp = _try_live_gmail_fallback(
+            supabase=supabase,
+            question=cleaned_question,
+            session_id=session_id,
+            retrieval_query=retrieval_query,
+        )
+        if live_mail_resp is not None:
+            return live_mail_resp
         answer_text = "I could not synthesize a grounded answer from the retrieved organizational memory."
 
     confidence_note = str(llm_res.get("confidence_note") or "").strip()
@@ -763,31 +773,35 @@ def _try_live_gmail_fallback(
 
     prompt = (
         f"User Question: {question}\n\n"
-        f"Live Gmail Search Results (newest first):\n\n"
+        "The emails below are directly retrieved from the user's connected Gmail inbox (newest first).\n"
+        "Answer the user's question directly with the exact date, sender, and subject, and cite inline like [1].\n\n"
         + "\n\n".join(evidence_blocks)
-        + "\n\nAnswer the question strictly from these emails, stating the exact Date, Sender, and Subject with inline citations like [1]. "
-        "Return JSON with keys: answer, evidence_status ('sufficient' or 'partial'), confidence_note."
+        + "\n\nReturn JSON with keys: answer, evidence_status ('sufficient' or 'partial'), confidence_note."
     )
     try:
         llm_res = generate_json(
             prompt=prompt,
             system_instruction=(
-                "You are DejaVu. Answer strictly from the provided live Gmail messages at temperature 0.0. "
-                "Always cite [1], [2], etc. Never invent dates or senders."
+                "You are DejaVu. The emails below are directly retrieved from the user's connected Gmail inbox. "
+                "Answer the user's question directly with the exact date, sender, and subject using inline citations [1], [2], etc."
             ),
             default={"answer": "", "evidence_status": "sufficient", "confidence_note": "Answered from live Gmail search."},
             temperature=0.0,
         )
     except Exception:
         llm_res = {}
-    answer_text = str(llm_res.get("answer") or "").strip() if isinstance(llm_res, dict) else ""
-    if not answer_text:
-        top = live_msgs[0]
-        answer_text = f"Your latest matching email was from {top['sender']} on {top['date']} with subject \"{top['subject']}\" [1]."
 
-    status = str(llm_res.get("evidence_status") or "sufficient").strip().lower()
-    if status not in VALID_EVIDENCE_STATUSES or status == "insufficient":
-        status = "sufficient"
+    raw_status = str(llm_res.get("evidence_status") or "").strip().lower() if isinstance(llm_res, dict) else ""
+    answer_text = str(llm_res.get("answer") or "").strip() if isinstance(llm_res, dict) else ""
+    if not answer_text or raw_status == "insufficient":
+        top = live_msgs[0]
+        snippet = " ".join(str(top.get("body") or "").split())[:240]
+        answer_text = (
+            f"Your latest matching email is from **{top['sender']}** on **{top['date']}** "
+            f"with subject **\"{top['subject']}\"** [1].\n\n> {snippet}"
+        )
+
+    status = "sufficient"
 
     resp = QAResponse(
         question=question,

@@ -1142,12 +1142,12 @@ def sync_api_key_provider(provider: str, *, skip_llm: bool = False) -> dict[str,
 
 
 _GMAIL_SEARCH_FILLER = {
-    "a", "an", "and", "are", "about", "any", "at", "be", "bro", "bruh", "by", "can", "could",
+    "a", "an", "and", "are", "about", "any", "at", "be", "bro", "bruh", "by", "can", "check", "could",
     "did", "do", "does", "email", "emails", "find", "for", "from", "get", "gmail", "got",
     "had", "has", "have", "hey", "hi", "how", "i", "in", "inbox", "is", "it", "last", "latest",
     "mail", "mails", "me", "message", "messages", "my", "newest", "of", "on", "or", "please",
-    "recent", "regarding", "send", "sent", "show", "tell", "that", "the", "this", "to", "was",
-    "were", "what", "when", "where", "which", "who", "with", "you", "your",
+    "receive", "received", "recent", "regarding", "send", "sent", "show", "tell", "that", "the",
+    "this", "to", "was", "were", "what", "when", "where", "which", "who", "with", "you", "your",
 }
 
 
@@ -1159,26 +1159,51 @@ def extract_gmail_search_query(question: str) -> str:
     return " ".join(terms[:6])
 
 
-def search_live_gmail_messages(question: str, max_results: int = 5) -> list[dict[str, Any]]:
+def _find_google_credentials_row(team_id: Optional[str] = None) -> dict[str, Any]:
+    """Find Google/Gmail OAuth credentials for team_id first, falling back to any connected Google entry."""
+    all_rows = _load_all_app_integrations()
+    candidate_keys: list[str] = []
+    if team_id:
+        candidate_keys.extend([f"{team_id}:google_workspace", f"{team_id}:gmail", f"google_workspace:{team_id}", f"gmail:{team_id}"])
+    candidate_keys.extend(["google_workspace", "gmail", "google_drive", "google_calendar"])
+
+    for key in candidate_keys:
+        row = all_rows.get(key)
+        if isinstance(row, dict) and (row.get("api_key") or row.get("refresh_token")):
+            return row
+
+    for key, row in all_rows.items():
+        if not isinstance(row, dict):
+            continue
+        if ("google" in str(key).lower() or "gmail" in str(key).lower()) and (row.get("api_key") or row.get("refresh_token")):
+            return row
+    return {}
+
+
+def search_live_gmail_messages(question: str, max_results: int = 5, team_id: Optional[str] = None) -> list[dict[str, Any]]:
     """Run a live read-only Gmail API search (`users/me/messages?q=...`) when local cache lacks a match."""
     query = extract_gmail_search_query(question)
     if not query:
         return []
 
-    row = _load_single_app_integration("gmail")
-    if not (row.get("api_key") or row.get("refresh_token")):
-        row = _load_single_app_integration("google_workspace")
-    if not row or not (row.get("connected") or row.get("api_key") or row.get("refresh_token")):
+    row = _find_google_credentials_row(team_id=team_id)
+    if not row:
+        print(f'[GMAIL LIVE] q="{query}" -> no Google/Gmail credentials found')
         return []
 
     access_token = _decrypt_secret_optional(row.get("api_key"))
     refresh_token = _decrypt_secret_optional(row.get("refresh_token"))
     if not access_token and not refresh_token:
+        print(f'[GMAIL LIVE] q="{query}" -> empty access_token and refresh_token')
         return []
 
     if refresh_token and not access_token:
-        refreshed = refresh_google_access_token(refresh_token=refresh_token)
-        access_token = str(refreshed.get("access_token") or "")
+        try:
+            refreshed = refresh_google_access_token(refresh_token=refresh_token)
+            access_token = str(refreshed.get("access_token") or "")
+        except Exception as exc:
+            print(f'[GMAIL LIVE] q="{query}" -> token refresh failed: {exc}')
+            return []
 
     def _list_messages(tok: str) -> httpx.Response:
         return http_request_with_retry(
@@ -1192,19 +1217,24 @@ def search_live_gmail_messages(question: str, max_results: int = 5) -> list[dict
 
     resp = _list_messages(access_token)
     if resp.status_code == 401 and refresh_token:
-        refreshed = refresh_google_access_token(refresh_token=refresh_token)
-        access_token = str(refreshed.get("access_token") or access_token)
-        _upsert_app_integration_row(
-            {
-                **row,
-                "provider": row.get("provider") or "gmail",
-                "api_key": _encrypt_secret_optional(access_token),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-        resp = _list_messages(access_token)
+        try:
+            refreshed = refresh_google_access_token(refresh_token=refresh_token)
+            access_token = str(refreshed.get("access_token") or access_token)
+            _upsert_app_integration_row(
+                {
+                    **row,
+                    "provider": row.get("provider") or "gmail",
+                    "api_key": _encrypt_secret_optional(access_token),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            resp = _list_messages(access_token)
+        except Exception as exc:
+            print(f'[GMAIL LIVE] q="{query}" -> 401 refresh error: {exc}')
+            return []
 
     if resp.status_code != 200:
+        print(f'[GMAIL LIVE] q="{query}" -> HTTP {resp.status_code}')
         return []
 
     refs = (resp.json().get("messages") or [])[:max_results]
@@ -1232,6 +1262,7 @@ def search_live_gmail_messages(question: str, max_results: int = 5) -> list[dict
         sender = headers.get("from") or "Unknown"
         subject = headers.get("subject") or "(No subject)"
         date_str = headers.get("date") or ""
+        internal_ts = int(mdata.get("internalDate") or 0)
         body = extract_body_from_mime_payload(payload) or normalize_whitespace(str(mdata.get("snippet") or ""))
         tid = str(mdata.get("threadId") or mid)
         results.append(
@@ -1241,9 +1272,13 @@ def search_live_gmail_messages(question: str, max_results: int = 5) -> list[dict
                 "sender": sender,
                 "subject": subject,
                 "date": date_str,
+                "internal_ts": internal_ts,
                 "body": body or subject,
                 "source_url": f"https://mail.google.com/mail/u/0/#all/{tid}",
             }
         )
+
+    results.sort(key=lambda item: int(item.get("internal_ts") or 0), reverse=True)
+    print(f'[GMAIL LIVE] q="{query}" -> found {len(results)} emails')
     return results
 
