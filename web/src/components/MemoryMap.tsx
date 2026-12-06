@@ -1,11 +1,12 @@
 "use client";
-import { Minus, Plus, RotateCcw, Search, X } from "lucide-react";
+import { Minus, Pause, Play, Plus, RotateCcw, Search, SkipBack, SkipForward, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TeamData } from "./TeamApp";
 import type { Message, Topic } from "@/lib/types";
 import { api, fmtDay, fmtTime } from "@/lib/client";
 import { supabaseBrowser } from "@/lib/supabase";
 import MessageList from "./MessageList";
+import SourceBadge from "./SourceBadge";
 
 type Role = "All" | "Client" | "Dev" | "Other";
 type Sel = { kind: "topic"; id: string } | { kind: "keyword"; topicId: string; keyword: string } | null;
@@ -70,27 +71,48 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
   }, []);
 
   // ---------- timeline ----------
-  const times = useMemo(
-    () => data.messages.map((m) => (m.sent_at ? new Date(m.sent_at).getTime() : 0)).filter(Boolean).sort((a, b) => a - b),
-    [data.messages],
+  const sortedMsgs = useMemo(
+    () =>
+      data.messages
+        .filter((m) => (role === "All" || m.sender_tag === role) && Boolean(m.sent_at))
+        .map((m) => ({ m, ts: new Date(m.sent_at!).getTime() }))
+        .filter((x) => Number.isFinite(x.ts))
+        .sort((a, b) => a.ts - b.ts),
+    [data.messages, role],
   );
-  const tMin = times[0] ?? 0;
-  const tMax = times[times.length - 1] ?? 0;
+  const tMin = sortedMsgs[0]?.ts ?? 0;
+  const tMax = sortedMsgs[sortedMsgs.length - 1]?.ts ?? 0;
   const [cutoff, setCutoff] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState<1 | 2 | 4>(1);
+  const [pinnedEventMsg, setPinnedEventMsg] = useState<Message | null>(null);
+  const [hoverMilestoneId, setHoverMilestoneId] = useState<string | null>(null);
+  const [activePulses, setActivePulses] = useState<Record<string, { kind: "message" | "decision" | "conflict"; key: number }>>({});
+  const prevTopicCountsRef = useRef<Record<string, number>>({});
+  const prevCutRef = useRef<number>(tMax);
+  const pulseCounterRef = useRef(0);
+
   const cut = cutoff ?? tMax;
+
   useEffect(() => {
     if (!playing) return;
-    const step = Math.max((tMax - tMin) / 60, 60_000);
+    if (tMax <= tMin) {
+      setPlaying(false);
+      return;
+    }
+    const baseStep = Math.max((tMax - tMin) / 72, 60_000);
     const id = setInterval(() => {
       setCutoff((c) => {
-        const next = (c ?? tMin) + step;
-        if (next >= tMax) { setPlaying(false); return tMax; }
+        const next = (c ?? tMin) + baseStep * speed;
+        if (next >= tMax) {
+          setPlaying(false);
+          return tMax;
+        }
         return next;
       });
-    }, 120);
+    }, 110);
     return () => clearInterval(id);
-  }, [playing, tMin, tMax]);
+  }, [playing, tMin, tMax, speed]);
 
   // ---------- filtered view ----------
   const visible = useMemo(() => {
@@ -123,6 +145,118 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
       .sort((a, b) => b.st!.msgs.length - a.st!.msgs.length),
     [data.topics, topicStats],
   );
+
+  // Detect newly incremented topics as replay advances to emit pulse rings & spoke signals
+  useEffect(() => {
+    const currentCounts: Record<string, number> = {};
+    for (const { t, st } of shown) {
+      currentCounts[t.id] = st!.msgs.length;
+    }
+
+    if (cut > prevCutRef.current) {
+      const nextPulses: Record<string, { kind: "message" | "decision" | "conflict"; key: number }> = {};
+      for (const { t, st } of shown) {
+        const prevCount = prevTopicCountsRef.current[t.id] ?? 0;
+        const currCount = st!.msgs.length;
+        if (currCount > prevCount) {
+          pulseCounterRef.current += 1;
+          const addedMsgs = st!.msgs.slice(prevCount);
+          const hasDecision = addedMsgs.some((m) => m.is_decision);
+          const kind: "message" | "decision" | "conflict" = t.conflict ? "conflict" : hasDecision ? "decision" : "message";
+          nextPulses[t.id] = { kind, key: pulseCounterRef.current };
+        }
+      }
+      if (Object.keys(nextPulses).length > 0) {
+        setActivePulses((prev) => ({ ...prev, ...nextPulses }));
+        const keys = new Set(Object.values(nextPulses).map((p) => p.key));
+        setTimeout(() => {
+          setActivePulses((prev) => {
+            const copy = { ...prev };
+            for (const [tid, val] of Object.entries(copy)) {
+              if (keys.has(val.key)) delete copy[tid];
+            }
+            return copy;
+          });
+        }, 700);
+      }
+    }
+
+    prevTopicCountsRef.current = currentCounts;
+    prevCutRef.current = cut;
+  }, [shown, cut]);
+
+  // Activity sparkline histogram & milestone pins (decisions + conflicts)
+  const histogram = useMemo(() => {
+    const buckets = 36;
+    if (tMax <= tMin) return Array.from({ length: buckets }, () => ({ count: 0, ratio: 0.15, endTs: tMax }));
+    const counts = new Array<number>(buckets).fill(0);
+    const span = tMax - tMin;
+    for (const { ts } of sortedMsgs) {
+      const idx = Math.min(buckets - 1, Math.max(0, Math.floor(((ts - tMin) / span) * buckets)));
+      counts[idx] += 1;
+    }
+    const maxC = Math.max(1, ...counts);
+    return counts.map((count, i) => ({
+      count,
+      ratio: count === 0 ? 0.12 : 0.2 + (count / maxC) * 0.8,
+      endTs: tMin + ((i + 1) / buckets) * span,
+    }));
+  }, [sortedMsgs, tMin, tMax]);
+
+  const milestones = useMemo(() => {
+    if (tMax <= tMin) return [];
+    const span = tMax - tMin;
+    const out: { id: string; kind: "decision" | "conflict"; ts: number; pct: number; label: string; msg?: Message }[] = [];
+    const decisionMsgs = sortedMsgs.filter(({ m }) => m.is_decision).slice(0, 14);
+    for (const { m, ts } of decisionMsgs) {
+      out.push({
+        id: `dec-${m.id}`,
+        kind: "decision",
+        ts,
+        pct: Math.min(99, Math.max(1, ((ts - tMin) / span) * 100)),
+        label: `${m.sender}: ${m.body.slice(0, 64)}`,
+        msg: m,
+      });
+    }
+    for (const t of data.topics) {
+      if (!t.conflict) continue;
+      const latestConflictVal = t.conflict.values[t.conflict.values.length - 1];
+      const ts = latestConflictVal?.sent_at
+        ? new Date(latestConflictVal.sent_at).getTime()
+        : t.last_seen
+          ? new Date(t.last_seen).getTime()
+          : tMax;
+      if (!Number.isFinite(ts)) continue;
+      out.push({
+        id: `conf-${t.id}`,
+        kind: "conflict",
+        ts,
+        pct: Math.min(99, Math.max(1, ((ts - tMin) / span) * 100)),
+        label: `Conflict in ${t.name} (${t.conflict.slot})`,
+      });
+    }
+    return out;
+  }, [sortedMsgs, data.topics, tMin, tMax]);
+
+  const visibleDecisions = useMemo(() => {
+    let n = 0;
+    for (const m of visible.values()) {
+      if (m.is_decision) n += 1;
+    }
+    return n;
+  }, [visible]);
+
+  const liveEvent = useMemo(() => {
+    const activeMsg =
+      pinnedEventMsg ??
+      ((playing || cut < tMax)
+        ? [...sortedMsgs].reverse().find(({ ts }) => ts <= cut)?.m ?? null
+        : null);
+    if (!activeMsg) return null;
+    const link = data.links.find((l) => l.message_id === activeMsg.id);
+    const topicName = link ? data.topics.find((t) => t.id === link.topic_id)?.name ?? null : null;
+    return { msg: activeMsg, topicName };
+  }, [pinnedEventMsg, playing, cut, tMax, sortedMsgs, data.links, data.topics]);
 
   // ---------- widescreen elliptical radial layout ----------
   const layout = useMemo(() => {
@@ -353,7 +487,47 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
                 />
               ))}
 
-              {/* center hub */}
+              {/* 1. Render all spoke lines, leaf edges, and animated signal dots BEFORE center hub */}
+              {layout.map((n) => {
+                const matched = nodeMatchesSearch(n);
+                const dimmedByHover = hover !== null && hover !== n.t.id;
+                const dimmedBySearch = Boolean(needle) && !matched;
+                const nodeOpacity = dimmedByHover || dimmedBySearch ? 0.25 : 1;
+                const pulse = activePulses[n.t.id];
+                const pulseColor =
+                  pulse?.kind === "conflict" ? "#e11d48" : pulse?.kind === "decision" ? "#059669" : "#4f46e5";
+
+                return (
+                  <g key={`edges-${n.t.id}`} style={{ opacity: nodeOpacity, transition: "opacity 180ms ease" }}>
+                    <line
+                      x1={CX}
+                      y1={CY}
+                      x2={n.x}
+                      y2={n.y}
+                      stroke={pulse ? pulseColor : hover === n.t.id || (needle && matched) ? "#6366f1" : "#cbd5e1"}
+                      strokeWidth={pulse ? 2.6 : hover === n.t.id ? 2 : 1.35}
+                      style={{ transition: "stroke 200ms ease, stroke-width 200ms ease" }}
+                    />
+                    {pulse && (
+                      <circle key={`sig-${n.t.id}-${pulse.key}`} r={5} fill={pulseColor} opacity={0.95}>
+                        <animateMotion
+                          path={`M ${CX} ${CY} L ${n.x} ${n.y}`}
+                          dur="0.45s"
+                          fill="freeze"
+                          calcMode="spline"
+                          keySplines="0.2 0.8 0.2 1"
+                          keyTimes="0;1"
+                        />
+                      </circle>
+                    )}
+                    {n.leaves.map((l) => (
+                      <line key={`edge-${l.k}`} x1={n.x} y1={n.y} x2={l.x} y2={l.y} stroke="#e2e8f0" strokeWidth={1.15} />
+                    ))}
+                  </g>
+                );
+              })}
+
+              {/* 2. Center hub sits cleanly ON TOP of all spoke lines */}
               <g>
                 <circle cx={CX} cy={CY} r={58} fill="#18181b" />
                 <text x={CX} y={CY - 4} textAnchor="middle" fill="#ffffff" fontSize={16} fontWeight={700} fontFamily="system-ui, sans-serif">
@@ -364,7 +538,7 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
                 </text>
               </g>
 
-              {/* topic clusters, spokes, and outer keyword pills */}
+              {/* 3. Topic nodes, expanding pulse rings, and outer keyword pills */}
               {layout.map((n) => {
                 const conflict = Boolean(n.t.conflict);
                 const active = selTopic?.id === n.t.id;
@@ -372,21 +546,12 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
                 const dimmedByHover = hover !== null && hover !== n.t.id;
                 const dimmedBySearch = Boolean(needle) && !matched;
                 const nodeOpacity = dimmedByHover || dimmedBySearch ? 0.25 : 1;
+                const pulse = activePulses[n.t.id];
+                const pulseColor =
+                  pulse?.kind === "conflict" ? "#e11d48" : pulse?.kind === "decision" ? "#059669" : "#4f46e5";
 
                 return (
-                  <g key={n.t.id} style={{ opacity: nodeOpacity, transition: "opacity 160ms ease" }}>
-                    <line
-                      x1={CX}
-                      y1={CY}
-                      x2={n.x}
-                      y2={n.y}
-                      stroke={hover === n.t.id || (needle && matched) ? "#6366f1" : "#cbd5e1"}
-                      strokeWidth={hover === n.t.id ? 2 : 1.35}
-                    />
-                    {n.leaves.map((l) => (
-                      <line key={`edge-${l.k}`} x1={n.x} y1={n.y} x2={l.x} y2={l.y} stroke="#e2e8f0" strokeWidth={1.15} />
-                    ))}
-
+                  <g key={n.t.id} style={{ opacity: nodeOpacity, transition: "opacity 220ms ease" }}>
                     {n.leaves.map((l) => {
                       const on = sel?.kind === "keyword" && sel.topicId === n.t.id && sel.keyword === l.k;
                       const kwMatched = Boolean(needle) && l.k.toLowerCase().includes(needle);
@@ -438,13 +603,28 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
                       onMouseEnter={() => setHover(n.t.id)}
                       onMouseLeave={() => setHover(null)}
                     >
+                      {pulse && (
+                        <circle
+                          key={`ring-${n.t.id}-${pulse.key}`}
+                          cx={n.x}
+                          cy={n.y}
+                          r={n.r}
+                          fill="none"
+                          stroke={pulseColor}
+                          strokeWidth={3}
+                        >
+                          <animate attributeName="r" from={String(n.r)} to={String(n.r + 24)} dur="0.65s" fill="freeze" />
+                          <animate attributeName="stroke-opacity" from="0.9" to="0" dur="0.65s" fill="freeze" />
+                        </circle>
+                      )}
                       <circle
                         cx={n.x}
                         cy={n.y}
                         r={n.r + (active || hover === n.t.id ? 4 : 0)}
                         fill={conflict ? "#fff1f2" : active ? "#e0e7ff" : "#eef2ff"}
-                        stroke={conflict ? "#e11d48" : needle && matched ? "#4338ca" : "#6366f1"}
-                        strokeWidth={active || (needle && matched) ? 3 : 2}
+                        stroke={conflict ? "#e11d48" : needle && matched ? "#4338ca" : pulse ? pulseColor : "#6366f1"}
+                        strokeWidth={active || (needle && matched) || pulse ? 3 : 2}
+                        style={{ transition: "r 300ms ease-out, fill 200ms ease, stroke 200ms ease" }}
                       />
                       <text
                         x={n.x}
@@ -497,6 +677,36 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
           {hover && (() => { const t = data.topics.find((x) => x.id === hover); return t ? (
             <p className="pointer-events-none absolute inset-x-4 top-4 line-clamp-2 rounded-lg border border-line bg-white/95 px-4 py-2.5 text-sm text-slate-600 shadow-sm"><b className="text-text">{t.name}:</b> {t.summary ?? "Click to open and generate a summary."}</p>
           ) : null; })()}
+
+          {/* Live On-Canvas Event Ticker HUD during Replay / Milestone inspection */}
+          {liveEvent && (
+            <div className="pointer-events-auto absolute bottom-4 right-4 z-10 w-[380px] max-w-[calc(100%-2rem)] rounded-xl border border-zinc-200/90 bg-white/95 p-3.5 shadow-lg backdrop-blur-xs transition-opacity duration-200">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SourceBadge kind={sourceKind(liveEvent.msg.source_id)} size="sm" />
+                  <span className="text-xs font-semibold text-zinc-900">{liveEvent.msg.sender}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {liveEvent.msg.is_decision && (
+                    <span className="chip border-emerald-200 bg-emerald-50 text-emerald-800">Decision</span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Close event preview"
+                    onClick={() => setPinnedEventMsg(null)}
+                    className="rounded p-0.5 text-slate-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <p className="line-clamp-2 text-[13.5px] leading-snug text-slate-700">{liveEvent.msg.body}</p>
+              <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500">
+                <span>{liveEvent.topicName ? `Topic: ${liveEvent.topicName}` : "Team Memory"}</span>
+                <span>{fmtTime(liveEvent.msg.sent_at)}</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* full-width readable HTML legend & timestamp bar */}
@@ -520,18 +730,156 @@ export default function MemoryMap({ data, teamId, refresh, goUpload }: {
           </div>
         </div>
 
-        {/* timeline slider */}
-        {tMax > tMin && (
-          <div className="mt-2.5 flex items-center gap-3.5">
-            <button className="btn-ghost btn-sm w-24" onClick={() => { if (!playing && cut >= tMax) setCutoff(tMin); setPlaying(!playing); }}>
-              {playing ? "Pause" : "Replay"}
-            </button>
-            <span className="w-16 text-[13px] font-medium text-slate-600">{fmtDay(new Date(tMin).toISOString())}</span>
-            <input type="range" aria-label="Timeline" className="flex-1 accent-[#4f46e5]" min={tMin} max={tMax} step={60_000} value={cut}
-              onChange={(e) => { setPlaying(false); setCutoff(Number(e.target.value)); }} />
-            <span className="w-16 text-right text-[13px] font-medium text-slate-600">{fmtDay(new Date(tMax).toISOString())}</span>
-          </div>
-        )}
+        {/* Rich Media-Player Style Visual Timeline Panel */}
+        {tMax > tMin && (() => {
+          const pct = Math.min(100, Math.max(0, ((cut - tMin) / Math.max(tMax - tMin, 1)) * 100));
+          const stepDelta = Math.max((tMax - tMin) / 20, 60_000);
+          return (
+            <div className="mt-2.5 flex flex-wrap items-center gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3 shadow-xs">
+              {/* Left Playback Controls + Speed Pill */}
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Step back"
+                  onClick={() => {
+                    setPlaying(false);
+                    setPinnedEventMsg(null);
+                    setCutoff(Math.max(tMin, cut - stepDelta));
+                  }}
+                  className="grid h-8 w-8 place-items-center rounded-lg border border-zinc-200 bg-zinc-50 text-slate-700 hover:bg-zinc-100"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinnedEventMsg(null);
+                    if (!playing && cut >= tMax) setCutoff(tMin);
+                    setPlaying(!playing);
+                  }}
+                  className="btn-primary btn-sm min-w-[92px]"
+                >
+                  {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  <span>{playing ? "Pause" : "Replay"}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Step forward"
+                  onClick={() => {
+                    setPlaying(false);
+                    setPinnedEventMsg(null);
+                    setCutoff(Math.min(tMax, cut + stepDelta));
+                  }}
+                  className="grid h-8 w-8 place-items-center rounded-lg border border-zinc-200 bg-zinc-50 text-slate-700 hover:bg-zinc-100"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1))}
+                  className="ml-1 h-8 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-semibold tabular-nums text-slate-700 hover:bg-zinc-100"
+                  title="Cycle playback speed"
+                >
+                  {speed}x
+                </button>
+              </div>
+
+              {/* Center Visual Activity Track (Sparkline Histogram + Milestone Pins + Floating Date Pill) */}
+              <div className="relative flex min-w-[220px] flex-1 flex-col pt-3">
+                {(playing || cut < tMax) && (
+                  <div
+                    style={{ left: `${pct}%`, transform: "translateX(-50%)" }}
+                    className="pointer-events-none absolute -top-2 z-10 whitespace-nowrap rounded-md bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white shadow-sm"
+                  >
+                    {fmtTime(new Date(cut).toISOString())}
+                  </div>
+                )}
+
+                <div className="relative h-9 w-full">
+                  {/* Histogram Bars */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-2 flex h-7 items-end gap-[2px] px-0.5">
+                    {histogram.map((b, idx) => (
+                      <div
+                        key={idx}
+                        style={{ height: `${Math.round(b.ratio * 100)}%` }}
+                        className={`flex-1 rounded-t-[2px] transition-colors ${
+                          b.endTs <= cut ? "bg-indigo-400/55" : "bg-zinc-200/80"
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Range Scrubber */}
+                  <input
+                    type="range"
+                    aria-label="Timeline"
+                    className="relative z-10 h-9 w-full cursor-pointer accent-[#4f46e5] opacity-90"
+                    min={tMin}
+                    max={tMax}
+                    step={60_000}
+                    value={cut}
+                    onChange={(e) => {
+                      setPlaying(false);
+                      setPinnedEventMsg(null);
+                      setCutoff(Number(e.target.value));
+                    }}
+                  />
+
+                  {/* Clickable Milestone Pins (Decisions = emerald, Conflicts = rose) */}
+                  {milestones.map((ms) => (
+                    <div
+                      key={ms.id}
+                      style={{ left: `${ms.pct}%`, transform: "translateX(-50%)" }}
+                      className="absolute bottom-0.5 z-20"
+                    >
+                      <button
+                        type="button"
+                        aria-label={ms.label}
+                        onMouseEnter={() => setHoverMilestoneId(ms.id)}
+                        onMouseLeave={() => setHoverMilestoneId(null)}
+                        onClick={() => {
+                          setPlaying(false);
+                          setCutoff(ms.ts);
+                          if (ms.msg) setPinnedEventMsg(ms.msg);
+                        }}
+                        className={`h-3 w-3 rounded-full ring-2 ring-white transition-transform hover:scale-125 ${
+                          ms.kind === "conflict" ? "bg-rose-500" : "bg-emerald-500"
+                        }`}
+                      />
+                      {hoverMilestoneId === ms.id && (
+                        <div className="pointer-events-none absolute bottom-5 left-1/2 z-30 w-56 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 shadow-lg">
+                          <div className="font-semibold text-zinc-950">{fmtTime(new Date(ms.ts).toISOString())}</div>
+                          <div className="mt-0.5 line-clamp-2">{ms.label}</div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-between text-xs font-medium text-slate-500">
+                  <span>{fmtDay(new Date(tMin).toISOString())}</span>
+                  <span>{fmtDay(new Date(tMax).toISOString())}</span>
+                </div>
+              </div>
+
+              {/* Right Cumulative Live Counters */}
+              <div className="flex shrink-0 items-center gap-4 border-l border-zinc-200 pl-4 text-xs">
+                <div>
+                  <div className="font-medium text-slate-500">Messages</div>
+                  <div className="text-sm font-semibold tabular-nums text-zinc-950">{visible.size}</div>
+                </div>
+                <div>
+                  <div className="font-medium text-slate-500">Topics</div>
+                  <div className="text-sm font-semibold tabular-nums text-zinc-950">{shown.length}</div>
+                </div>
+                <div>
+                  <div className="font-medium text-slate-500">Decisions</div>
+                  <div className="text-sm font-semibold tabular-nums text-emerald-700">{visibleDecisions}</div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* drawer */}
