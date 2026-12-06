@@ -85,6 +85,8 @@ class Citation(BaseModel):
     full_text: str = ""
     source_provider: str = "manual"
     source_url: Optional[str] = None
+    sender: Optional[str] = None
+    date: Optional[str] = None
 
 
 class QARequest(BaseModel):

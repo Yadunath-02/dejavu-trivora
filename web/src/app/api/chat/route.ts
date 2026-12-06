@@ -45,13 +45,13 @@ export async function POST(req: Request) {
         });
         if (bRes.ok) {
           const b = await bRes.json();
-          const bCites: Cite[] = (b.citations ?? []).map((c: { ref?: number; doc_title?: string; quote?: string; source_provider?: string; source_type?: string; source_url?: string; similarity?: number }) => ({
+          const bCites: Cite[] = (b.citations ?? []).map((c: { ref?: number; doc_title?: string; quote?: string; source_provider?: string; source_type?: string; source_url?: string; similarity?: number; sender?: string | null; date?: string | null }) => ({
             n: c.ref ?? 1,
             id: `${c.doc_title || "doc"}-${c.ref ?? 1}`,
-            sender: c.doc_title || c.source_provider || "Document",
+            sender: c.sender || c.doc_title || c.source_provider || "Document",
             sender_tag: "",
-            sent_at: null,
-            subject: null,
+            sent_at: c.date || null,
+            subject: c.doc_title || null,
             body: c.quote || "",
             url: c.source_url ?? null,
             source_kind: c.source_provider || c.source_type || "",

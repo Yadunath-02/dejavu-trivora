@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { PanelRightClose, PanelRightOpen, Send } from "lucide-react";
+import { ExternalLink, PanelRightClose, PanelRightOpen, Send } from "lucide-react";
 import Logo from "./Logo";
 import PageHeader from "./PageHeader";
 import SourceBadge from "./SourceBadge";
@@ -58,10 +58,10 @@ function mapBackendCitations(citations: BackendCitation[] = []): Cite[] {
   return citations.map((c) => ({
     n: c.ref,
     id: `${c.doc_title}-${c.ref}`,
-    sender: c.doc_title || c.source_provider || "Document",
+    sender: c.sender || c.doc_title || c.source_provider || "Document",
     sender_tag: "",
-    sent_at: null,
-    subject: c.page ? `Page ${c.page}` : null,
+    sent_at: c.date || null,
+    subject: c.doc_title || (c.page ? `Page ${c.page}` : null),
     body: c.quote || "",
     url: c.source_url ?? null,
     source_kind: c.source_provider || c.source_type || undefined,
@@ -69,6 +69,196 @@ function mapBackendCitations(citations: BackendCitation[] = []): Cite[] {
     hits: [],
     score: c.similarity ?? 1,
   }));
+}
+
+function fmtCitationDate(val: string | null | undefined): string {
+  if (!val || val === "N/A") return "";
+  const parsed = new Date(val);
+  if (Number.isNaN(parsed.getTime())) return val;
+  return fmtTime(val);
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\)|\[\d+\])/g;
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      parts.push(<strong key={key++} className="font-semibold text-zinc-950">{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      parts.push(<em key={key++} className="italic">{tok.slice(1, -1)}</em>);
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      parts.push(
+        <code key={key++} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[13px] text-zinc-800">
+          {tok.slice(1, -1)}
+        </code>
+      );
+    } else if (tok.startsWith("[") && tok.includes("](")) {
+      const splitIdx = tok.indexOf("](");
+      const label = tok.slice(1, splitIdx);
+      const href = tok.slice(splitIdx + 2, -1);
+      parts.push(
+        <a
+          key={key++}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-accent underline underline-offset-2 hover:opacity-80"
+        >
+          {label}
+        </a>
+      );
+    } else if (/^\[\d+\]$/.test(tok)) {
+      parts.push(
+        <span
+          key={key++}
+          className="mx-0.5 inline-flex items-center rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent"
+        >
+          {tok}
+        </span>
+      );
+    } else {
+      parts.push(tok);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function RichMarkdown({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/);
+  const blocks: React.ReactNode[] = [];
+  let listItems: string[] = [];
+  let listOrdered = false;
+  let quoteLines: string[] = [];
+  let blockKey = 0;
+
+  const flushList = () => {
+    if (!listItems.length) return;
+    const Tag = listOrdered ? "ol" : "ul";
+    blocks.push(
+      <Tag
+        key={blockKey++}
+        className={`my-2 space-y-1.5 pl-5 text-[15px] leading-relaxed text-zinc-900 ${
+          listOrdered ? "list-decimal" : "list-disc"
+        }`}
+      >
+        {listItems.map((item, idx) => (
+          <li key={idx}>{renderInlineMarkdown(item)}</li>
+        ))}
+      </Tag>
+    );
+    listItems = [];
+  };
+
+  const flushQuote = () => {
+    if (!quoteLines.length) return;
+    blocks.push(
+      <blockquote
+        key={blockKey++}
+        className="my-2.5 border-l-2 border-accent/50 bg-slate-50/70 px-3 py-2 text-[14px] leading-relaxed text-slate-700"
+      >
+        {quoteLines.map((q, idx) => (
+          <p key={idx} className={idx > 0 ? "mt-1" : ""}>
+            {renderInlineMarkdown(q)}
+          </p>
+        ))}
+      </blockquote>
+    );
+    quoteLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      flushList();
+      flushQuote();
+      continue;
+    }
+
+    if (trimmed.startsWith("### ")) {
+      flushList();
+      flushQuote();
+      blocks.push(
+        <h3 key={blockKey++} className="mt-4 mb-1.5 text-[15px] font-semibold text-zinc-950 first:mt-0">
+          {renderInlineMarkdown(trimmed.slice(4))}
+        </h3>
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith("## ")) {
+      flushList();
+      flushQuote();
+      blocks.push(
+        <h2 key={blockKey++} className="mt-4 mb-1.5 text-[16px] font-semibold text-zinc-950 first:mt-0">
+          {renderInlineMarkdown(trimmed.slice(3))}
+        </h2>
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith("# ")) {
+      flushList();
+      flushQuote();
+      blocks.push(
+        <h2 key={blockKey++} className="mt-4 mb-1.5 text-[17px] font-bold text-zinc-950 first:mt-0">
+          {renderInlineMarkdown(trimmed.slice(2))}
+        </h2>
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith("> ")) {
+      flushList();
+      quoteLines.push(trimmed.slice(2));
+      continue;
+    }
+
+    const ulMatch = /^(?:[-*•])\s+(.+)$/.exec(trimmed);
+    if (ulMatch) {
+      flushQuote();
+      if (listItems.length && listOrdered) flushList();
+      listOrdered = false;
+      listItems.push(ulMatch[1]);
+      continue;
+    }
+
+    const olMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+    if (olMatch) {
+      flushQuote();
+      if (listItems.length && !listOrdered) flushList();
+      listOrdered = true;
+      listItems.push(olMatch[1]);
+      continue;
+    }
+
+    flushList();
+    flushQuote();
+    blocks.push(
+      <p key={blockKey++} className="my-1.5 text-[15px] leading-relaxed text-zinc-900 first:mt-0 last:mb-0">
+        {renderInlineMarkdown(trimmed)}
+      </p>
+    );
+  }
+
+  flushList();
+  flushQuote();
+
+  return <div className="space-y-0.5">{blocks}</div>;
 }
 
 export default function AskEcho({
@@ -362,10 +552,52 @@ function TurnView({ t }: { t: Turn }) {
           </button>
         )}
       </div>
-      <div className="whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">{t.content.replace(/\*\*/g, "")}</div>
+      <RichMarkdown content={t.content} />
+      {cites.length > 0 && (
+        <div className="mt-4 border-t border-line/80 pt-3">
+          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Sources &amp; References
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {cites.map((c) => {
+              const dateLabel = fmtCitationDate(c.sent_at);
+              return (
+                <div
+                  key={`ref-strip-${c.id}-${c.n}`}
+                  className="flex items-start justify-between gap-2.5 rounded-xl border border-line bg-bg/70 px-3 py-2 text-[12px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-semibold text-accent">[{c.n}]</span>
+                      {c.source_kind && <SourceBadge kind={c.source_kind} url={c.url} size="sm" />}
+                      <span className="truncate font-medium text-zinc-900">
+                        {c.source_name || c.subject || "Source"}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                      {c.sender}
+                      {dateLabel ? ` · ${dateLabel}` : ""}
+                    </div>
+                  </div>
+                  {c.url && (
+                    <a
+                      href={c.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-accent transition hover:border-accent/40 hover:bg-accent/5"
+                    >
+                      Open <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {cites.length > 0 && (
         <button
-          className="mt-3.5 text-[13px] font-medium text-accent hover:underline"
+          className="mt-3 text-[13px] font-medium text-accent hover:underline"
           onClick={() => setWhy(!why)}
           aria-expanded={why}
         >
@@ -382,13 +614,25 @@ function TurnView({ t }: { t: Turn }) {
                 <b>{c.sender}</b>
                 {c.source_kind && <SourceBadge kind={c.source_kind} url={c.url} size="sm" />}
                 {c.sender_tag && <span className={`chip tag-${c.sender_tag}`}>{c.sender_tag}</span>}
-                <span className="ml-auto text-slate-600">{fmtTime(c.sent_at)}</span>
+                <span className="ml-auto text-slate-600">{fmtCitationDate(c.sent_at)}</span>
               </div>
               {c.subject && <div className="mb-1 font-medium text-slate-700">{c.subject}</div>}
               <div className="whitespace-pre-wrap leading-relaxed text-zinc-800">{c.body.slice(0, 400)}</div>
-              <div className="mt-1.5 text-xs text-slate-600">
-                {c.source_name && <>from {c.source_name} · </>}
-                {c.hits?.length ? <>matched: {c.hits.join(", ")}</> : null}
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-slate-600">
+                <span>
+                  {c.source_name && <>from {c.source_name} · </>}
+                  {c.hits?.length ? <>matched: {c.hits.join(", ")}</> : null}
+                </span>
+                {c.url && (
+                  <a
+                    href={c.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 font-medium text-accent hover:underline"
+                  >
+                    Open source <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
               </div>
             </div>
           ))}

@@ -1180,7 +1180,7 @@ def _find_google_credentials_row(team_id: Optional[str] = None) -> dict[str, Any
     return {}
 
 
-def search_live_gmail_messages(question: str, max_results: int = 5, team_id: Optional[str] = None) -> list[dict[str, Any]]:
+def search_live_gmail_messages(question: str, max_results: int = 6, team_id: Optional[str] = None) -> list[dict[str, Any]]:
     """Run a live read-only Gmail API search (`users/me/messages?q=...`) when local cache lacks a match."""
     query = extract_gmail_search_query(question)
     if not query:
@@ -1264,6 +1264,7 @@ def search_live_gmail_messages(question: str, max_results: int = 5, team_id: Opt
         date_str = headers.get("date") or ""
         internal_ts = int(mdata.get("internalDate") or 0)
         body = extract_body_from_mime_payload(payload) or normalize_whitespace(str(mdata.get("snippet") or ""))
+        clean_body = normalize_whitespace(body)[:2500]
         tid = str(mdata.get("threadId") or mid)
         results.append(
             {
@@ -1273,8 +1274,8 @@ def search_live_gmail_messages(question: str, max_results: int = 5, team_id: Opt
                 "subject": subject,
                 "date": date_str,
                 "internal_ts": internal_ts,
-                "body": body or subject,
-                "source_url": f"https://mail.google.com/mail/u/0/#all/{tid}",
+                "body": clean_body or subject,
+                "source_url": f"https://mail.google.com/mail/u/0/#all/{mid}",
             }
         )
 

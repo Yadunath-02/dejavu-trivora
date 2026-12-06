@@ -66,6 +66,8 @@ export interface BackendCitation {
   similarity?: number;
   source_provider?: string | null;
   source_url?: string | null;
+  sender?: string | null;
+  date?: string | null;
 }
 
 export interface BackendChatResponse {
