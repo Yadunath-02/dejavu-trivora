@@ -12,7 +12,11 @@ import uuid
 
 from backend.db import get_supabase_client
 
-_CHAT_HISTORY_PATH = Path(__file__).resolve().parent / "chat_history.json"
+_CHAT_HISTORY_PATH = (
+    Path("/tmp/chat_history.json")
+    if os.environ.get("VERCEL")
+    else Path(__file__).resolve().parent / "chat_history.json"
+)
 _LOCK = Lock()
 
 

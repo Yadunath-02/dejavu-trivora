@@ -1,4 +1,5 @@
 import { chunkText } from "./chunk";
+import { parseWhatsAppOrMarkdown } from "./whatsapp";
 
 // Rule-based readers for uploaded documents. No AI: each format is opened with a plain parser,
 // and tables are turned into one memory item per row, with sender and date taken from columns
@@ -24,12 +25,30 @@ export async function parseFile(name: string, buf: Buffer): Promise<Parsed> {
     case "xlsx": return xlsx(buf);
     case "csv": case "tsv": return table("CSV", parseDelimited(buf.toString("utf8"), e === "tsv" ? "\t" : undefined));
     case "json": return json(buf.toString("utf8"));
-    case "txt": case "md": case "markdown": return text(FILE_TYPES[e], buf.toString("utf8"));
+    case "txt": return text(FILE_TYPES[e], buf.toString("utf8"));
+    case "md": case "markdown": return markdownFile(name, buf.toString("utf8"));
     case "xls": case "doc": case "ppt":
       throw new Error(`Old .${e} files can't be read. Open it and save as .${e}x, then upload again.`);
     default:
       throw new Error("Unsupported file. Use PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, JSON, .txt or .md.");
   }
+}
+
+function markdownFile(name: string, raw: string): Parsed {
+  const clean = raw.replace(/\r/g, "").slice(0, 2_000_000);
+  const parsed = parseWhatsAppOrMarkdown(clean, { filename: name });
+  if (parsed.messages.length > 0) {
+    return {
+      fileType: "Markdown",
+      items: parsed.messages.map((m) => ({
+        subject: m.subject ?? null,
+        body: m.body,
+        sender: m.sender === "Markdown Notes" ? null : m.sender,
+        sentAt: m.sentAt,
+      })),
+    };
+  }
+  return text("Markdown", clean);
 }
 
 function text(fileType: string, s: string, label?: (i: number) => string): Parsed {

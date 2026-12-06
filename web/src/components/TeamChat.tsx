@@ -60,10 +60,10 @@ export default function TeamChat({ data, teamId, userName, onImported }: {
       <PageHeader title="Team Chat" />
       <div className="flex min-h-0 flex-1 flex-col p-6">
       <div className="mb-4 flex flex-wrap items-center gap-2.5">
-        <div className="flex flex-wrap gap-1.5 text-[13px] font-medium">
+        <div className="flex flex-wrap gap-1.5 text-[13.5px] font-medium">
           {["all", ...kinds].map((k) => (
             <button key={k} onClick={() => setFilter(k)}
-              className={`min-h-[34px] rounded-lg border px-3 transition ${filter === k ? "border-zinc-900 bg-zinc-900 text-white" : "border-line bg-white text-slate-700 hover:text-zinc-950"}`}>
+              className={`min-h-[36px] rounded-xl border px-3.5 transition ${filter === k ? "border-[#111111] bg-[#111111] text-white" : "border-[#E5E5EA] bg-white text-[#52525B] hover:text-[#111111]"}`}>
               {k === "all" ? `All (${data.messages.length})` : sourceLabel(k)}
             </button>
           ))}
@@ -73,26 +73,26 @@ export default function TeamChat({ data, teamId, userName, onImported }: {
       </div>
 
       <div className="card flex-1 overflow-y-auto p-5">
-        {!list.length && <p className="p-8 text-center text-[15px] text-slate-600">No messages yet. Import a chat or say something below.</p>}
+        {!list.length && <p className="p-8 text-center text-[15px] text-[#52525B]">No messages yet. Import a chat or say something below.</p>}
         {rows.map(({ m, day, sep }) => {
           const kind = kindOf.get(m.source_id) ?? "manual";
           const mine = m.sender === userName && kind === "echo";
           return (
             <Fragment key={m.id}>
-              {sep && <div className="my-5 text-center"><span className="chip bg-bg">{day}</span></div>}
-              <div className={`mb-3 flex gap-2.5 ${mine ? "flex-row-reverse" : ""}`}>
-                <span className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold uppercase text-zinc-900"
+              {sep && <div className="my-5 text-center"><span className="chip bg-[#FAFAFA]">{day}</span></div>}
+              <div className={`mb-3.5 flex gap-3 ${mine ? "flex-row-reverse" : ""}`}>
+                <span className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-bold uppercase text-[#111111]"
                   style={{ background: `hsl(${hue(m.sender)} 70% 88%)` }} aria-hidden>{m.sender.replace(/[^a-z0-9]/gi, "").slice(0, 2)}</span>
                 <div className={`max-w-[78%] rounded-2xl px-4 py-3 ${mine ? "rounded-tr-sm bg-indigo-50 ring-1 ring-indigo-100" : "rounded-tl-sm bg-zinc-100"}`}>
-                  <div className="mb-1 flex flex-wrap items-center gap-2 text-[13px]">
+                  <div className="mb-1 flex flex-wrap items-center gap-2 text-[13.5px]">
                     <b style={{ color: `hsl(${hue(m.sender)} 55% 38%)` }}>{m.sender.replace(/<.*>/, "").trim()}</b>
                     <SourceBadge kind={kind} url={m.url} size="sm" />
                     <span className={`chip tag-${m.sender_tag}`}>{m.sender_tag}</span>
                     {m.is_decision && <span className="chip border-emerald-200 bg-emerald-50 text-emerald-800">Decision</span>}
                   </div>
-                  {m.subject && <div className="mb-0.5 text-[13px] font-medium text-slate-700">{m.subject}</div>}
-                  <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">{m.body}</p>
-                  <time className="mt-1 block text-right text-xs text-slate-600">{fmtTime(m.sent_at)}</time>
+                  {m.subject && <div className="mb-1 text-[14px] font-semibold text-[#111111]">{m.subject}</div>}
+                  <p className="whitespace-pre-wrap text-[15px] leading-[1.65] text-[#1C1C1E]">{m.body}</p>
+                  <time className="mt-1.5 block text-right text-[12.5px] font-medium tabular-nums text-[#52525B]">{fmtTime(m.sent_at)}</time>
                 </div>
               </div>
             </Fragment>

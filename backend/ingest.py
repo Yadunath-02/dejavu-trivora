@@ -70,7 +70,7 @@ def _decode_text_bytes(content_bytes: bytes) -> str:
             return content_bytes.decode(encoding)
         except UnicodeDecodeError:
             continue
-    return content_bytes.decode("latin-1", errors="replace")
+    return content_bytes.decode("utf-8", errors="ignore") or content_bytes.decode("latin-1", errors="replace")
 
 
 def _format_tabular_rows(rows: list[list[Any]]) -> str:
@@ -434,9 +434,86 @@ Each card object MUST have these exact keys:
         temperature=0.1,
     )
     raw_cards = result.get("cards", []) if isinstance(result, dict) else result
-    if not isinstance(raw_cards, list):
-        return []
-    return [c for c in raw_cards if isinstance(c, dict) and c.get("title") and c.get("summary")]
+    if isinstance(raw_cards, list):
+        valid = [c for c in raw_cards if isinstance(c, dict) and c.get("title") and c.get("summary")]
+        if valid:
+            return valid
+    return _extract_cards_rule_based(batch_chunks, doc_title, doc_project)
+
+
+def _extract_cards_rule_based(
+    batch_chunks: list[dict[str, Any]],
+    doc_title: str,
+    doc_project: Optional[str],
+) -> list[dict[str, Any]]:
+    """Deterministic fallback extracting Decision/Problem/Solution/Heading cards when LLM quota is unavailable."""
+    cards: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    for ch in batch_chunks:
+        text_val = str(ch.get("text") or "").strip()
+        if not text_val:
+            continue
+        ents = extract_entities(text_val)
+        people = ents.get("people", [])[:5]
+        card_date = ents["dates"][0] if ents.get("dates") else None
+
+        for raw_line in text_val.splitlines():
+            line = raw_line.strip().lstrip("-*> ").strip()
+            clean_line = line.replace("**", "")
+            low = clean_line.lower()
+            ctype: Optional[str] = None
+            if low.startswith(("decision:", "decided:", "agreed:", "policy:", "adr-")):
+                ctype = "decision"
+            elif low.startswith(("problem:", "issue:", "incident:", "bug:", "error:")):
+                ctype = "problem"
+            elif low.startswith(("solution:", "fix:", "resolved:", "resolution:")):
+                ctype = "solution"
+            elif low.startswith(("action item:", "todo:", "next step:")):
+                ctype = "action_item"
+            elif raw_line.strip().startswith(("# ", "## ", "### ")):
+                heading = raw_line.strip().lstrip("# ").replace("**", "").strip()
+                if len(heading) >= 4 and heading.lower() not in seen_titles:
+                    seen_titles.add(heading.lower())
+                    cards.append(
+                        {
+                            "type": "decision" if "decision" in heading.lower() else "lesson",
+                            "title": heading[:80],
+                            "summary": text_val.replace(raw_line, "").strip()[:220] or heading,
+                            "reasoning": "",
+                            "solution": "",
+                            "people": people,
+                            "project": doc_project or "General",
+                            "card_date": card_date,
+                            "status": "active",
+                            "source_quote": text_val[:240],
+                            "chunk_index": ch["chunk_index"],
+                        }
+                    )
+                continue
+
+            if ctype:
+                title = clean_line.split(":", 1)[-1].strip()[:80] or clean_line[:80]
+                if title.lower() in seen_titles:
+                    continue
+                seen_titles.add(title.lower())
+                cards.append(
+                    {
+                        "type": ctype,
+                        "title": title,
+                        "summary": clean_line[:240],
+                        "reasoning": "",
+                        "solution": clean_line[:240] if ctype == "solution" else "",
+                        "people": people,
+                        "project": doc_project or "General",
+                        "card_date": card_date,
+                        "status": "resolved" if ctype == "solution" else "active",
+                        "source_quote": clean_line[:240],
+                        "chunk_index": ch["chunk_index"],
+                    }
+                )
+        if len(cards) >= 6:
+            break
+    return cards
 
 
 def _check_card_relationship(
@@ -811,26 +888,34 @@ def _ingest_pages(
         raise RuntimeError("Failed to insert document into database.")
     document_id = str(doc_res.data[0]["id"])
 
-    # 2. Batch-embed chunks and insert into Supabase
+    # 2. Batch-embed chunks and insert into Supabase (resilient if embedding quota is exhausted)
     cleaned_texts = [clean_email_text(ch["text"]) or ch["text"] for ch in chunk_records]
-    chunk_embeddings = embed_texts_batch(cleaned_texts)
-    repeats_detected = _run_repeat_checks(
-        supabase,
-        document_id=document_id,
-        title=clean_title,
-        source_provider=source_provider,
-        chunk_records=chunk_records,
-        chunk_embeddings=chunk_embeddings,
-        workspace_id=workspace_id,
-    )
+    chunk_embeddings: Optional[list[list[float]]] = None
+    try:
+        chunk_embeddings = embed_texts_batch(cleaned_texts)
+    except Exception as exc:
+        print(f"[INGEST EMBEDDING FALLBACK] Skipping chunk embeddings: {exc}")
+
+    repeats_detected = 0
+    if chunk_embeddings is not None:
+        repeats_detected = _run_repeat_checks(
+            supabase,
+            document_id=document_id,
+            title=clean_title,
+            source_provider=source_provider,
+            chunk_records=chunk_records,
+            chunk_embeddings=chunk_embeddings,
+            workspace_id=workspace_id,
+        )
+
     chunk_rows_base = [
         {
             "document_id": document_id,
             "text": ch["text"],
             "page": ch["page"],
-            "embedding": emb,
+            **({"embedding": emb} if emb is not None else {}),
         }
-        for ch, emb in zip(chunk_records, chunk_embeddings)
+        for ch, emb in zip(chunk_records, chunk_embeddings if chunk_embeddings is not None else [None] * len(chunk_records))
     ]
     chunk_rows_full = [
         {
@@ -860,7 +945,11 @@ def _ingest_pages(
 
     # 3. Extract Memory Cards in batches (~10 chunks per LLM call) unless skipped for quota-free background sync
     raw_cards: list[dict[str, Any]] = []
-    if not skip_llm:
+    if skip_llm:
+        batch_size = 10
+        for i in range(0, len(chunk_records), batch_size):
+            raw_cards.extend(_extract_cards_rule_based(chunk_records[i : i + batch_size], clean_title, clean_project))
+    else:
         batch_size = 10
         for i in range(0, len(chunk_records), batch_size):
             batch = chunk_records[i : i + batch_size]
@@ -921,14 +1010,20 @@ def _ingest_pages(
             }
         )
 
-    card_embeddings = embed_texts_batch(embed_inputs) if embed_inputs else []
+    card_embeddings: Optional[list[list[float]]] = None
+    if embed_inputs:
+        try:
+            card_embeddings = embed_texts_batch(embed_inputs)
+        except Exception as exc:
+            print(f"[INGEST CARD EMBEDDING FALLBACK] Skipping card embeddings: {exc}")
 
     # 5. Insert Memory Cards, log 'created' events, and check collisions
     created_cards: list[dict[str, Any]] = []
     total_links_created = 0
     all_collisions: list[CollisionSummary] = []
 
-    for payload, card_embedding in zip(prepared_cards, card_embeddings):
+    emb_iter = card_embeddings if card_embeddings is not None else [None] * len(prepared_cards)
+    for payload, card_embedding in zip(prepared_cards, emb_iter):
         full_card_payload = {
             **payload,
             "workspace_id": workspace_id,
@@ -938,13 +1033,15 @@ def _ingest_pages(
             "source_url": source_url,
             "visibility": visibility,
             "event_timestamp": event_timestamp,
-            "embedding": card_embedding,
+            **({"embedding": card_embedding} if card_embedding is not None else {}),
         }
         try:
             card_res = supabase.table("memory_cards").insert(full_card_payload).execute()
         except Exception as exc:
             if is_missing_relation_or_column(exc):
-                card_res = supabase.table("memory_cards").insert({**payload, "embedding": card_embedding}).execute()
+                card_res = supabase.table("memory_cards").insert(
+                    {**payload, **({"embedding": card_embedding} if card_embedding is not None else {})}
+                ).execute()
             else:
                 raise
         if not card_res.data:
@@ -967,16 +1064,17 @@ def _ingest_pages(
             }
         ).execute()
 
-        links_count, card_collisions = _run_collision_checks(
-            supabase=supabase,
-            document_id=document_id,
-            new_card_row=clean_card,
-            card_embedding=card_embedding,
-            workspace_id=workspace_id,
-            include_legacy_public=(workspace_id is None),
-        )
-        total_links_created += links_count
-        all_collisions.extend(card_collisions)
+        if card_embedding is not None:
+            links_count, card_collisions = _run_collision_checks(
+                supabase=supabase,
+                document_id=document_id,
+                new_card_row=clean_card,
+                card_embedding=card_embedding,
+                workspace_id=workspace_id,
+                include_legacy_public=(workspace_id is None),
+            )
+            total_links_created += links_count
+            all_collisions.extend(card_collisions)
 
     decisions_created = sum(1 for c in created_cards if str(c.get("type") or "").lower() in {"decision", "architecture", "policy"})
     return IngestResponse(

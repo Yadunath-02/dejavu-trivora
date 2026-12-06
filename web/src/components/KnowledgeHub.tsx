@@ -76,6 +76,15 @@ export default function KnowledgeHub({ teamId }: { teamId?: string }) {
     return ["all", ...Array.from(set).sort()];
   }, [cards]);
 
+  const sourceOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of cards) {
+      if (c.source_type) set.add(c.source_type);
+    }
+    if (set.size === 0) return SOURCE_OPTIONS;
+    return ["All Sources", ...Array.from(set).sort()];
+  }, [cards]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return cards.filter((c) => {
@@ -108,7 +117,7 @@ export default function KnowledgeHub({ teamId }: { teamId?: string }) {
         }
       />
 
-      <div className="min-h-0 flex-1 overflow-auto p-6">
+      <div className="min-h-0 w-full flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-6xl space-y-6">
           {error && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -118,34 +127,34 @@ export default function KnowledgeHub({ teamId }: { teamId?: string }) {
 
           {/* Workspace Overview Metrics */}
           <section>
-            <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-600">
+            <div className="mb-3 text-[13px] font-semibold uppercase tracking-wider text-[#52525B]">
               Workspace Overview
             </div>
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="card p-5">
-                <div className="flex items-center justify-between text-sm font-medium text-slate-600">
+                <div className="flex items-center justify-between text-[14px] font-medium text-[#52525B]">
                   <span>Documents</span>
-                  <FileText className="h-4 w-4 text-slate-500" />
+                  <FileText className="h-4 w-4 text-[#52525B]" />
                 </div>
-                <div className="mt-2 text-2xl font-semibold tabular-nums text-zinc-950">
+                <div className="mt-2 text-[28px] font-semibold tabular-nums text-[#111111]">
                   {stats ? stats.documents : "—"}
                 </div>
               </div>
               <div className="card p-5">
-                <div className="flex items-center justify-between text-sm font-medium text-slate-600">
+                <div className="flex items-center justify-between text-[14px] font-medium text-[#52525B]">
                   <span>Memory Cards</span>
                   <Layers className="h-4 w-4 text-indigo-500" />
                 </div>
-                <div className="mt-2 text-2xl font-semibold tabular-nums text-zinc-950">
+                <div className="mt-2 text-[28px] font-semibold tabular-nums text-[#111111]">
                   {stats ? stats.memory_cards : "—"}
                 </div>
               </div>
               <div className="card p-5">
-                <div className="flex items-center justify-between text-sm font-medium text-slate-600">
+                <div className="flex items-center justify-between text-[14px] font-medium text-[#52525B]">
                   <span>Active Conflicts</span>
                   <AlertTriangle className="h-4 w-4 text-amber-600" />
                 </div>
-                <div className="mt-2 text-2xl font-semibold tabular-nums text-zinc-950">
+                <div className="mt-2 text-[28px] font-semibold tabular-nums text-[#111111]">
                   {stats ? stats.conflicts : "—"}
                 </div>
               </div>
@@ -160,10 +169,10 @@ export default function KnowledgeHub({ teamId }: { teamId?: string }) {
                   <button
                     key={pill.id}
                     onClick={() => setTypeFilter(pill.id)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                    className={`rounded-full px-4 py-1.5 text-[13.5px] font-semibold transition ${
                       typeFilter === pill.id
-                        ? "bg-zinc-950 text-white"
-                        : "border border-zinc-200 bg-white text-slate-700 hover:bg-zinc-100"
+                        ? "bg-[#111111] text-white"
+                        : "border border-[#E5E5EA] bg-white text-[#52525B] hover:bg-zinc-100 hover:text-[#111111]"
                     }`}
                   >
                     {pill.label}
@@ -178,52 +187,60 @@ export default function KnowledgeHub({ teamId }: { teamId?: string }) {
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                aria-label="Filter by person"
-                value={personFilter}
-                onChange={(e) => setPersonFilter(e.target.value)}
-                className="input min-h-[36px] w-auto text-sm"
-              >
-                <option value="all">All People</option>
-                {peopleOptions.filter((p) => p !== "all").map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
+            {(peopleOptions.length > 1 || projectOptions.length > 1 || sourceOptions.length > 1) && cards.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2.5">
+                {peopleOptions.length > 1 && (
+                  <select
+                    aria-label="Filter by person"
+                    value={personFilter}
+                    onChange={(e) => setPersonFilter(e.target.value)}
+                    className="input min-h-[36px] w-auto text-sm"
+                  >
+                    <option value="all">All People</option>
+                    {peopleOptions.filter((p) => p !== "all").map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                )}
 
-              <select
-                aria-label="Filter by project"
-                value={projectFilter}
-                onChange={(e) => setProjectFilter(e.target.value)}
-                className="input min-h-[36px] w-auto text-sm"
-              >
-                <option value="all">All Projects</option>
-                {projectOptions.filter((p) => p !== "all").map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
+                {projectOptions.length > 1 && (
+                  <select
+                    aria-label="Filter by project"
+                    value={projectFilter}
+                    onChange={(e) => setProjectFilter(e.target.value)}
+                    className="input min-h-[36px] w-auto text-sm"
+                  >
+                    <option value="all">All Projects</option>
+                    {projectOptions.filter((p) => p !== "all").map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                )}
 
-              <select
-                aria-label="Filter by source"
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-                className="input min-h-[36px] w-auto text-sm"
-              >
-                {SOURCE_OPTIONS.map((s) => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
-            </div>
+                {sourceOptions.length > 1 && (
+                  <select
+                    aria-label="Filter by source"
+                    value={sourceFilter}
+                    onChange={(e) => setSourceFilter(e.target.value)}
+                    className="input min-h-[36px] w-auto text-sm"
+                  >
+                    {sourceOptions.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Memory Cards Grid */}
           {loading && cards.length === 0 ? (
-            <div className="card p-10 text-center text-sm text-slate-600">Loading Memory Cards…</div>
+            <div className="card p-10 text-center text-[15px] text-[#52525B]">Loading Memory Cards…</div>
           ) : filtered.length === 0 ? (
             <div className="card p-10 text-center">
-              <BookOpen className="mx-auto h-8 w-8 text-slate-400" />
-              <div className="mt-2 text-base font-medium text-zinc-900">No matching memory cards</div>
-              <div className="mt-1 text-sm text-slate-600">
+              <BookOpen className="mx-auto h-8 w-8 text-[#52525B]/60" />
+              <div className="mt-2.5 text-[16px] font-semibold text-[#111111]">No matching memory cards</div>
+              <div className="mt-1 text-[14px] leading-[1.45] text-[#52525B]">
                 Upload a PDF, DOCX, or meeting transcript in Ingest—or connect a workspace app—to extract structured Knowledge Cards.
               </div>
             </div>
@@ -237,32 +254,32 @@ export default function KnowledgeHub({ teamId }: { teamId?: string }) {
                   <article key={card.id} className="card flex flex-col justify-between p-5">
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className={`rounded-md border px-2.5 py-0.5 text-xs font-semibold ${badgeClass}`}>
+                        <span className={`rounded-lg border px-2.5 py-0.5 text-[12.5px] font-semibold ${badgeClass}`}>
                           {card.record_type}
                         </span>
-                        <div className="flex items-center gap-2 text-xs text-slate-600">
+                        <div className="flex items-center gap-2 text-[13px] text-[#52525B]">
                           <SourceBadge kind={provKey} url={card.source_url} size="sm" />
                           {card.has_conflict && (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-[12.5px] font-semibold text-amber-800">
                               <AlertTriangle className="h-3.5 w-3.5" /> Conflict
                             </span>
                           )}
                         </div>
                       </div>
-                      <h3 className="mt-3 text-base font-semibold leading-snug text-zinc-950">{card.title}</h3>
-                      <p className="mt-2 text-[14.5px] leading-relaxed text-slate-700">{card.summary || card.content}</p>
+                      <h3 className="mt-3 text-[16px] font-semibold leading-snug text-[#111111]">{card.title}</h3>
+                      <p className="mt-2 text-[15px] leading-[1.6] text-[#1C1C1E]">{card.summary || card.content}</p>
                       {card.solution && card.solution !== card.summary && (
-                        <p className="mt-2 text-[13.5px] text-slate-700">
-                          <span className="font-semibold text-zinc-900">Solution:</span> {card.solution}
+                        <p className="mt-2 text-[14px] leading-[1.55] text-[#52525B]">
+                          <span className="font-semibold text-[#111111]">Solution:</span> {card.solution}
                         </p>
                       )}
                       {card.reasoning && (
-                        <p className="mt-1.5 text-[13px] text-slate-600">
-                          <span className="font-semibold text-zinc-800">Reasoning:</span> {card.reasoning}
+                        <p className="mt-1.5 text-[14px] leading-[1.55] text-[#52525B]">
+                          <span className="font-semibold text-[#111111]">Reasoning:</span> {card.reasoning}
                         </p>
                       )}
                     </div>
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 text-xs text-slate-600">
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E5EA] pt-3 text-[13px] text-[#52525B]">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {card.project && <span className="chip">{card.project}</span>}
                         {(card.people || []).slice(0, 3).map((person) => (

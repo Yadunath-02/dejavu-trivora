@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, PanelRightClose, PanelRightOpen, Send } from "lucide-react";
+import { Check, Copy, ExternalLink, Send } from "lucide-react";
 import Logo from "./Logo";
 import PageHeader from "./PageHeader";
 import SourceBadge from "./SourceBadge";
 import { api, fmtTime } from "@/lib/client";
-import { downloadText } from "@/lib/export";
 import {
   appendChatSessionMessages,
   askBackendChat,
@@ -34,6 +33,7 @@ type Meta = {
   mode: string;
   citations: Cite[];
   why: string;
+  suggestions?: string[];
   terms?: string[];
   filters?: Record<string, string>;
 };
@@ -96,7 +96,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       parts.push(<em key={key++} className="italic">{tok.slice(1, -1)}</em>);
     } else if (tok.startsWith("`") && tok.endsWith("`")) {
       parts.push(
-        <code key={key++} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[13px] text-zinc-800">
+        <code key={key++} className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[12.5px] text-zinc-800">
           {tok.slice(1, -1)}
         </code>
       );
@@ -117,12 +117,12 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       );
     } else if (/^\[\d+\]$/.test(tok)) {
       parts.push(
-        <span
+        <sup
           key={key++}
-          className="mx-0.5 inline-flex items-center rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent"
+          className="ml-0.5 inline-flex items-center rounded bg-zinc-100 px-1.5 py-px font-mono text-[11.5px] font-semibold text-[#52525B]"
         >
           {tok}
-        </span>
+        </sup>
       );
     } else {
       parts.push(tok);
@@ -150,7 +150,7 @@ function RichMarkdown({ content }: { content: string }) {
     blocks.push(
       <Tag
         key={blockKey++}
-        className={`my-2 space-y-1.5 pl-5 text-[15px] leading-relaxed text-zinc-900 ${
+        className={`my-3 space-y-2.5 pl-5 text-[15.5px] leading-[1.68] text-[#1C1C1E] ${
           listOrdered ? "list-decimal" : "list-disc"
         }`}
       >
@@ -167,7 +167,7 @@ function RichMarkdown({ content }: { content: string }) {
     blocks.push(
       <blockquote
         key={blockKey++}
-        className="my-2.5 border-l-2 border-accent/50 bg-slate-50/70 px-3 py-2 text-[14px] leading-relaxed text-slate-700"
+        className="my-3 rounded-r-xl border-l-2 border-accent/50 bg-[#FAFAFA] px-3.5 py-2.5 text-[14.5px] leading-[1.6] text-[#52525B]"
       >
         {quoteLines.map((q, idx) => (
           <p key={idx} className={idx > 0 ? "mt-1" : ""}>
@@ -193,7 +193,7 @@ function RichMarkdown({ content }: { content: string }) {
       flushList();
       flushQuote();
       blocks.push(
-        <h3 key={blockKey++} className="mt-4 mb-1.5 text-[15px] font-semibold text-zinc-950 first:mt-0">
+        <h3 key={blockKey++} className="mt-4 mb-1.5 text-[15.5px] font-semibold text-[#111111] first:mt-0">
           {renderInlineMarkdown(trimmed.slice(4))}
         </h3>
       );
@@ -204,7 +204,7 @@ function RichMarkdown({ content }: { content: string }) {
       flushList();
       flushQuote();
       blocks.push(
-        <h2 key={blockKey++} className="mt-4 mb-1.5 text-[16px] font-semibold text-zinc-950 first:mt-0">
+        <h2 key={blockKey++} className="mt-4 mb-1.5 text-[17px] font-semibold text-[#111111] first:mt-0">
           {renderInlineMarkdown(trimmed.slice(3))}
         </h2>
       );
@@ -215,7 +215,7 @@ function RichMarkdown({ content }: { content: string }) {
       flushList();
       flushQuote();
       blocks.push(
-        <h2 key={blockKey++} className="mt-4 mb-1.5 text-[17px] font-bold text-zinc-950 first:mt-0">
+        <h2 key={blockKey++} className="mt-4 mb-1.5 text-[18px] font-semibold text-[#111111] first:mt-0">
           {renderInlineMarkdown(trimmed.slice(2))}
         </h2>
       );
@@ -249,7 +249,7 @@ function RichMarkdown({ content }: { content: string }) {
     flushList();
     flushQuote();
     blocks.push(
-      <p key={blockKey++} className="my-1.5 text-[15px] leading-relaxed text-zinc-900 first:mt-0 last:mb-0">
+      <p key={blockKey++} className="my-2.5 text-[15.5px] leading-[1.68] text-[#1C1C1E] first:mt-0 last:mb-0">
         {renderInlineMarkdown(trimmed)}
       </p>
     );
@@ -258,7 +258,7 @@ function RichMarkdown({ content }: { content: string }) {
   flushList();
   flushQuote();
 
-  return <div className="space-y-0.5">{blocks}</div>;
+  return <div className="space-y-2.5">{blocks}</div>;
 }
 
 export default function AskEcho({
@@ -276,9 +276,18 @@ export default function AskEcho({
   const [loadingSession, setLoadingSession] = useState(false);
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
-  const [showFilters, setShowFilters] = useState(true);
   const end = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const skipNextLoadRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const prefill = new URLSearchParams(window.location.search).get("prefill");
+    if (prefill && prefill.trim()) {
+      setQ(prefill);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, []);
 
   useEffect(() => {
     if (!sessionId) {
@@ -330,6 +339,7 @@ export default function AskEcho({
     const trimmed = text.trim();
     if (!trimmed || busy) return;
     setQ("");
+    const recentHistory = turns.slice(-12).map((t) => ({ role: t.role, content: t.content }));
     const now = new Date().toISOString();
     setTurns((t) => [...t, { id: `u${now}`, role: "user", content: trimmed, created_at: now }]);
     setBusy(true);
@@ -347,7 +357,11 @@ export default function AskEcho({
             // Backend offline fallback still works without persistence
           }
         }
-        const r = await api<{ reply: string; meta: Meta }>("/api/chat", { teamId, message: trimmed });
+        const r = await api<{ reply: string; meta: Meta }>("/api/chat", {
+          teamId,
+          message: trimmed,
+          history: recentHistory,
+        });
         setTurns((t) => [
           ...t,
           { id: `a${Date.now()}`, role: "assistant", content: r.reply, meta: r.meta, created_at: new Date().toISOString() },
@@ -383,6 +397,7 @@ export default function AskEcho({
             question: trimmed,
             session_id: activeSessionId ?? undefined,
             team_id: teamId,
+            history: recentHistory,
           });
           if (b.session_id && b.session_id !== activeSessionId) {
             skipNextLoadRef.current = b.session_id;
@@ -394,18 +409,20 @@ export default function AskEcho({
             mode: b.evidence_status || "answer",
             citations,
             why: whyParts.join(" — ") || "Answered using Hybrid NLP retrieval across synced memory.",
+            suggestions: (b.suggestions ?? b.suggested_followups ?? []).slice(0, 2),
           };
-          const replyText =
-            b.proactive_insight && !b.answer.includes(b.proactive_insight)
-              ? `${b.answer}\n\nNote: ${b.proactive_insight}`
-              : b.answer;
+          const replyText = b.answer;
           setTurns((t) => [
             ...t,
             { id: `a${Date.now()}`, role: "assistant", content: replyText, meta, created_at: new Date().toISOString() },
           ]);
           onSessionsChanged?.();
         } catch {
-          const r = await api<{ reply: string; meta: Meta }>("/api/chat", { teamId, message: trimmed });
+          const r = await api<{ reply: string; meta: Meta }>("/api/chat", {
+            teamId,
+            message: trimmed,
+            history: recentHistory,
+          });
           setTurns((t) => [
             ...t,
             { id: `a${Date.now()}`, role: "assistant", content: r.reply, meta: r.meta, created_at: new Date().toISOString() },
@@ -429,196 +446,179 @@ export default function AskEcho({
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader
-        title="Ask DejaVu"
-        actions={
-          <button
-            type="button"
-            onClick={() => setShowFilters((v) => !v)}
-            className="btn-ghost btn-sm"
-            title={showFilters ? "Hide filters panel" : "Show filters panel"}
-            aria-expanded={showFilters}
-          >
-            {showFilters ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
-            <span className="hidden sm:inline">Filters</span>
-          </button>
-        }
-      />
+      <PageHeader title="Ask DejaVu" />
 
-      <div className={`grid min-h-0 flex-1 ${showFilters ? "lg:grid-cols-[minmax(0,1fr)_300px]" : ""}`}>
-        <div className="flex min-h-0 flex-col p-6">
-          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col min-h-0">
-            <div className="flex-1 space-y-5 overflow-y-auto pb-4">
-              {loadingSession ? (
-                <div className="flex h-full items-center justify-center text-sm text-slate-600">Loading conversation…</div>
-              ) : !turns.length ? (
-                <div className="flex h-full flex-col items-center justify-center text-center px-4">
-                  <div className="mb-4 rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-xs">
-                    <Logo size={40} />
-                  </div>
-                  <h2 className="text-xl font-semibold tracking-tight text-zinc-900">
-                    Ask anything about your team&apos;s memory
-                  </h2>
-                </div>
-              ) : (
-                turns.map((t) => <TurnView key={t.id} t={t} />)
-              )}
-              {busy && <p className="text-sm font-medium text-slate-600">DejaVu is looking…</p>}
+      <div className="min-h-0 w-full flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 py-6">
+          {loadingSession ? (
+            <div className="flex flex-1 items-center justify-center text-[15px] text-[#52525B]">Loading conversation…</div>
+          ) : !turns.length ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
+              <div className="mb-4 rounded-2xl border border-[#E5E5EA] bg-white p-3.5 shadow-xs">
+                <Logo size={40} />
+              </div>
+              <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[#111111]">
+                Ask anything about your team&apos;s memory
+              </h2>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {turns.map((t, idx) => (
+                <TurnView
+                  key={t.id}
+                  t={t}
+                  isLatest={idx === turns.length - 1 && !busy}
+                  onFollowup={(nextQ) => ask(nextQ)}
+                />
+              ))}
+              {busy && <p className="text-[14.5px] font-medium text-[#52525B]">DejaVu is thinking…</p>}
               <div ref={end} />
             </div>
-
-            <form onSubmit={(e) => { e.preventDefault(); ask(q); }} className="flex gap-2.5 pt-3">
-              <label htmlFor="ask" className="sr-only">Ask DejaVu</label>
-              <input
-                id="ask"
-                className="input min-h-[44px]"
-                placeholder="Ask about your team's memory…"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-              />
-              <button className="btn-primary min-h-[44px] px-5" disabled={busy || !q.trim()}>
-                <Send className="h-4 w-4" />
-                <span>Ask</span>
-              </button>
-            </form>
-          </div>
+          )}
         </div>
+      </div>
 
-        {showFilters && (
-          <aside className="hidden min-h-0 overflow-y-auto border-l border-zinc-200 bg-white p-6 lg:block">
-            <h2 className="text-sm font-semibold text-zinc-950">Filters</h2>
-            <dl className="mt-3.5 space-y-3 text-[13px]">
-              {[
-                ["from:Kiran", "messages by one person"],
-                ["tag:client", "Client, Dev or Other"],
-                ["source:gmail", "one platform"],
-                ["after:2026-12-01", "on or after a date"],
-                ["before:2026-12-05", "before a date"],
-                ['"exact phrase"', "match words together"],
-              ].map(([k, v]) => (
-                <div key={k}>
-                  <dt>
-                    <code className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-xs text-zinc-800">{k}</code>
-                  </dt>
-                  <dd className="mt-1 text-slate-600">{v}</dd>
-                </div>
-              ))}
-            </dl>
-            <h2 className="mt-7 text-sm font-semibold text-zinc-950">Modes</h2>
-            <ul className="mt-2.5 space-y-2 text-[13px] text-slate-600">
-              <li>
-                Start with <b className="font-medium text-zinc-900">summary of</b> for a topic recap.
-              </li>
-              <li>
-                Start with <b className="font-medium text-zinc-900">find</b> for keyword search.
-              </li>
-              <li>Anything else is answered from the most relevant messages.</li>
-            </ul>
-          </aside>
-        )}
+      <div className="w-full shrink-0 bg-[#FAFAFA] px-6 pb-5 pt-2">
+        <form onSubmit={(e) => { e.preventDefault(); ask(q); }} className="mx-auto flex w-full max-w-3xl gap-2.5">
+          <label htmlFor="ask" className="sr-only">Ask DejaVu</label>
+          <input
+            ref={inputRef}
+            id="ask"
+            className="input min-h-[48px] text-[15px]"
+            placeholder="Ask anything about your team's memory…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <button className="btn-primary min-h-[48px] px-5 text-[14.5px]" disabled={busy || !q.trim()}>
+            <Send className="h-4 w-4" />
+            <span>Ask</span>
+          </button>
+        </form>
       </div>
     </div>
   );
 }
 
-function TurnView({ t }: { t: Turn }) {
+function TurnView({
+  t,
+  isLatest = false,
+  onFollowup,
+}: {
+  t: Turn;
+  isLatest?: boolean;
+  onFollowup?: (q: string) => void;
+}) {
   const [why, setWhy] = useState(false);
+  const [copied, setCopied] = useState(false);
+
   if (t.role === "user") {
     return (
-      <div className="ml-auto w-fit max-w-[80%] rounded-2xl rounded-br-sm bg-zinc-900 px-4 py-2.5 text-[15px] leading-relaxed text-white">
+      <div className="ml-auto w-fit max-w-[80%] rounded-2xl rounded-br-sm bg-[#111111] px-4 py-3 text-[15.5px] leading-[1.65] text-white">
         {t.content}
       </div>
     );
   }
+
   const cites = t.meta?.citations ?? [];
-  const mode = t.meta?.mode ?? "answer";
-  const showSave = mode !== "insufficient" && mode !== "chat";
+  const suggestions = t.meta?.suggestions ?? [];
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(t.content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  }
+
   return (
-    <div className="card max-w-[92%] p-5">
-      <div className="mb-2 flex items-center gap-2.5 text-[13px] text-slate-600">
-        <span className="chip">{mode}</span>
-        <span>{fmtTime(t.created_at)}</span>
-        {showSave && (
-          <button
-            className="ml-auto font-medium hover:text-zinc-950"
-            onClick={() =>
-              downloadText(
-                "dejavu-answer.md",
-                `${t.content}\n\n---\n${cites.map((c) => `[${c.n}] ${c.sender}, ${fmtTime(c.sent_at)}: ${c.body}`).join("\n")}`
+    <div className="card max-w-[92%] px-5 py-4.5">
+      <RichMarkdown content={t.content} />
+
+      <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-[#E5E5EA] pt-3 text-[13px] font-medium text-[#52525B]">
+        <span className="tabular-nums">{fmtTime(t.created_at)}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          title="Copy response"
+          aria-label="Copy response"
+          className="inline-flex items-center gap-1 rounded-lg p-1.5 text-[#52525B] transition hover:bg-zinc-100 hover:text-[#111111]"
+        >
+          {copied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+        </button>
+
+        {cites.length > 0 && (
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {cites.map((c) =>
+              c.url ? (
+                <a
+                  key={`chip-${c.id}-${c.n}`}
+                  href={c.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`${c.source_name || c.sender}${c.sent_at ? ` · ${fmtCitationDate(c.sent_at)}` : ""}`}
+                  className="inline-flex max-w-[200px] items-center gap-1.5 rounded-full border border-[#E5E5EA] bg-[#FAFAFA] px-2.5 py-1 text-[13px] font-medium text-[#52525B] transition hover:border-accent/40 hover:bg-accent/5 hover:text-accent"
+                >
+                  <span className="font-mono font-semibold text-accent">[{c.n}]</span>
+                  <span className="truncate">{c.source_name || c.sender}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              ) : (
+                <button
+                  key={`chip-${c.id}-${c.n}`}
+                  type="button"
+                  onClick={() => setWhy((v) => !v)}
+                  title={`${c.source_name || c.sender}${c.sent_at ? ` · ${fmtCitationDate(c.sent_at)}` : ""}`}
+                  className="inline-flex max-w-[200px] items-center gap-1.5 rounded-full border border-[#E5E5EA] bg-[#FAFAFA] px-2.5 py-1 text-[13px] font-medium text-[#52525B] transition hover:border-accent/40 hover:bg-accent/5 hover:text-accent"
+                >
+                  <span className="font-mono font-semibold text-accent">[{c.n}]</span>
+                  <span className="truncate">{c.source_name || c.sender}</span>
+                </button>
               )
-            }
-          >
-            Save .md
-          </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setWhy(!why)}
+              aria-expanded={why}
+              className="ml-1 text-[13px] font-medium text-[#52525B] hover:text-accent hover:underline"
+            >
+              {why ? "Hide" : "Details"}
+            </button>
+          </div>
         )}
       </div>
-      <RichMarkdown content={t.content} />
-      {cites.length > 0 && (
-        <div className="mt-4 border-t border-line/80 pt-3">
-          <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Sources &amp; References
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {cites.map((c) => {
-              const dateLabel = fmtCitationDate(c.sent_at);
-              return (
-                <div
-                  key={`ref-strip-${c.id}-${c.n}`}
-                  className="flex items-start justify-between gap-2.5 rounded-xl border border-line bg-bg/70 px-3 py-2 text-[12px]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono font-semibold text-accent">[{c.n}]</span>
-                      {c.source_kind && <SourceBadge kind={c.source_kind} url={c.url} size="sm" />}
-                      <span className="truncate font-medium text-zinc-900">
-                        {c.source_name || c.subject || "Source"}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                      {c.sender}
-                      {dateLabel ? ` · ${dateLabel}` : ""}
-                    </div>
-                  </div>
-                  {c.url && (
-                    <a
-                      href={c.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-white px-2 py-1 text-[11px] font-medium text-accent transition hover:border-accent/40 hover:bg-accent/5"
-                    >
-                      Open <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+
+      {isLatest && suggestions.length > 0 && onFollowup && (
+        <div className="mt-3.5 flex flex-wrap gap-2">
+          {suggestions.slice(0, 2).map((s, idx) => (
+            <button
+              key={`sug-${idx}`}
+              type="button"
+              onClick={() => onFollowup(s)}
+              className="rounded-full border border-[#E5E5EA] bg-[#FAFAFA] px-3.5 py-1.5 text-left text-[13.5px] font-medium text-[#111111] transition hover:border-zinc-400 hover:bg-white"
+            >
+              {s}
+            </button>
+          ))}
         </div>
       )}
-      {cites.length > 0 && (
-        <button
-          className="mt-3 text-[13px] font-medium text-accent hover:underline"
-          onClick={() => setWhy(!why)}
-          aria-expanded={why}
-        >
-          {why ? "Hide" : "Explain why"} ({cites.length} source{cites.length === 1 ? "" : "s"})
-        </button>
-      )}
-      {why && (
-        <div className="mt-3 space-y-2.5">
-          {t.meta?.why && <p className="rounded-lg bg-bg p-3 text-[13px] text-slate-600">{t.meta.why}</p>}
+
+      {why && cites.length > 0 && (
+        <div className="mt-3.5 space-y-2.5">
+          {t.meta?.why && <p className="rounded-xl bg-[#FAFAFA] p-3.5 text-[13.5px] leading-[1.5] text-[#52525B]">{t.meta.why}</p>}
           {cites.map((c) => (
-            <div key={c.id + c.n} className="rounded-xl border border-line bg-bg p-3.5 text-[13px]">
+            <div key={c.id + c.n} className="rounded-2xl border border-[#E5E5EA] bg-[#FAFAFA] p-4 text-[13.5px]">
               <div className="mb-1.5 flex flex-wrap items-center gap-2">
                 <span className="font-mono font-semibold text-accent">[{c.n}]</span>
-                <b>{c.sender}</b>
+                <b className="text-[#111111]">{c.sender}</b>
                 {c.source_kind && <SourceBadge kind={c.source_kind} url={c.url} size="sm" />}
                 {c.sender_tag && <span className={`chip tag-${c.sender_tag}`}>{c.sender_tag}</span>}
-                <span className="ml-auto text-slate-600">{fmtCitationDate(c.sent_at)}</span>
+                <span className="ml-auto tabular-nums text-[13px] font-medium text-[#52525B]">{fmtCitationDate(c.sent_at)}</span>
               </div>
-              {c.subject && <div className="mb-1 font-medium text-slate-700">{c.subject}</div>}
-              <div className="whitespace-pre-wrap leading-relaxed text-zinc-800">{c.body.slice(0, 400)}</div>
-              <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-slate-600">
+              {c.subject && <div className="mb-1 font-semibold text-[#111111]">{c.subject}</div>}
+              <div className="whitespace-pre-wrap leading-[1.6] text-[#1C1C1E]">{c.body.slice(0, 400)}</div>
+              <div className="mt-2 flex items-center justify-between gap-2 text-[13px] text-[#52525B]">
                 <span>
                   {c.source_name && <>from {c.source_name} · </>}
                   {c.hits?.length ? <>matched: {c.hits.join(", ")}</> : null}

@@ -1,0 +1,15 @@
+From: Priya Nair <priya.nair@dejavu.internal>
+Subject: Enterprise Gateway SLA Addendum & Webhook Burst Cap
+Date: Fri, 10 Apr 2026 09:15:00 +0530
+
+Team,
+
+Following legal review with our payment gateway vendor, here are the binding SLA and rate-limit terms for the 2026–2027 term:
+
+1. Availability & Credit Cap: The vendor guarantees a 99.95% monthly uptime floor with a maximum 15% monthly service credit cap on affected invoices.
+2. Webhook Burst Limit: Our outbound/inbound webhook burst rate is strictly capped at 250 requests/second with a 5-second acknowledgment deadline. Exceeding 250 req/s triggers automatic 429 throttling and delayed settlement callbacks.
+3. Action Required Before Scaling Workers: Do not raise billing-worker concurrency above 250 parallel webhook dispatches without enabling token-bucket rate limiting and getting sign-off from Platform Engineering.
+
+Best,
+Priya Nair
+VP of Operations & Vendor Management

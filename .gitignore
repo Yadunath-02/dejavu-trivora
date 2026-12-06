@@ -3,6 +3,7 @@
 venv/
 backend/.venv/
 __pycache__/
+backend/__pycache__/
 *.pyc
 *.pyo
 *$py.class
@@ -13,6 +14,7 @@ __pycache__/
 
 # Secrets & local config
 .env
+.env.local
 .env.*
 !.env.example
 web/.env
@@ -27,11 +29,14 @@ backend/integrations_store.json
 backend/chat_history.json
 backend/alerts_store.json
 
-# Frontend build & dependencies
+# Frontend build, Vercel & dependencies
 node_modules/
+.next/
 web/node_modules/
 web/.next/
-web/.dist/
+.vercel/
+web/.vercel/
+backend/.vercel/
 web/dist/
 web/out/
 *.tsbuildinfo

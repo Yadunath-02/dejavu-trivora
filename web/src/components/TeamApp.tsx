@@ -126,8 +126,13 @@ export default function TeamApp({ teamId }: { teamId: string }) {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const p = new URLSearchParams(window.location.search).get("connected");
-      if (p) setTab("Connectors");
+      const params = new URLSearchParams(window.location.search);
+      const p = params.get("connected");
+      if (p) {
+        setTab("Connectors");
+      } else if (params.get("tab")?.toLowerCase() === "intelligence") {
+        setTab("Memory Map");
+      }
     }
   }, []);
 
@@ -169,20 +174,20 @@ export default function TeamApp({ teamId }: { teamId: string }) {
   ];
 
   const sidebar = (
-    <div className="flex h-screen w-[260px] flex-col overflow-y-auto border-r border-zinc-200 bg-white px-3.5 py-3.5">
+    <div className="flex h-screen w-[260px] flex-col overflow-y-auto border-r border-[#E5E5EA] bg-white px-3.5 py-3.5">
       <Link href="/teams" className="mb-3 flex shrink-0 items-center gap-2.5 px-2" title="All teams">
         <Logo />
         <div className="min-w-0">
-          <div className="truncate text-[15px] font-semibold tracking-tight text-zinc-950">{data.team.name}</div>
-          <div className="text-xs font-medium text-slate-600">DejaVu</div>
+          <div className="truncate text-[15.5px] font-semibold tracking-tight text-[#111111]">{data.team.name}</div>
+          <div className="text-[13px] font-medium text-[#52525B]">DejaVu</div>
         </div>
       </Link>
       <button
         type="button"
         onClick={handleNewChat}
-        className="mb-2.5 flex w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-zinc-800"
+        className="mb-3 flex w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[#111111] px-3.5 py-2.5 text-[14.5px] font-medium text-white shadow-xs transition hover:bg-neutral-800"
       >
-        <Plus className="h-4 w-4" aria-hidden />
+        <Plus className="h-[18px] w-[18px]" aria-hidden />
         <span>New Chat</span>
       </button>
       <nav className="shrink-0 space-y-0.5" aria-label="Team sections">
@@ -191,31 +196,31 @@ export default function TeamApp({ teamId }: { teamId: string }) {
           const n = t in counts ? counts[t as keyof typeof counts] : 0;
           return (
             <button key={t} onClick={() => { setTab(t); setDrawer(false); }} aria-current={tab === t ? "page" : undefined}
-              className={`flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${tab === t ? "bg-zinc-100 text-zinc-950" : "text-slate-700 hover:bg-zinc-50 hover:text-zinc-950"}`}>
-              <Icon className={`h-[18px] w-[18px] shrink-0 ${tab === t ? "text-indigo-600" : "text-slate-500"}`} aria-hidden />
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[14.5px] font-medium transition-colors ${tab === t ? "bg-zinc-100 text-[#111111]" : "text-[#52525B] hover:bg-zinc-50 hover:text-[#111111]"}`}>
+              <Icon className={`h-[18px] w-[18px] shrink-0 ${tab === t ? "text-indigo-600" : "text-[#52525B]"}`} aria-hidden />
               <span className="flex-1 truncate text-left">{t}</span>
               {n > 0 && (
-                <span className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${t === "Alerts" ? "bg-amber-100 text-amber-900" : "bg-zinc-100 text-slate-700"}`}>{n}</span>
+                <span className={`rounded-full px-2 py-0.5 text-[12.5px] font-semibold tabular-nums ${t === "Alerts" ? "bg-amber-100 text-amber-900" : "bg-zinc-100 text-[#52525B]"}`}>{n}</span>
               )}
             </button>
           );
         })}
       </nav>
-      <div className="mt-2.5 flex min-h-[140px] flex-1 flex-col border-t border-zinc-100 pt-2.5">
-        <div className="mb-1.5 shrink-0 px-2.5 text-xs font-semibold uppercase tracking-wider text-slate-600">
+      <div className="mt-3 flex min-h-[96px] flex-1 flex-col border-t border-[#E5E5EA] pt-3">
+        <div className="mb-1.5 shrink-0 px-2.5 text-[12px] font-semibold uppercase tracking-wider text-[#52525B]">
           Recent Chats
         </div>
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
           {chatSessions.length === 0 ? (
-            <div className="px-2.5 py-1.5 text-xs text-slate-600">No saved chats yet</div>
+            <div className="px-2.5 py-1.5 text-[13.5px] text-[#52525B]">No saved chats yet</div>
           ) : (
             chatSessions.map((s) => {
               const active = tab === "Ask DejaVu" && activeChatSessionId === s.id;
               return (
                 <div
                   key={s.id}
-                  className={`group flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13.5px] transition-colors ${
-                    active ? "bg-zinc-100 font-medium text-zinc-950" : "text-slate-700 hover:bg-zinc-50 hover:text-zinc-950"
+                  className={`group flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[13.5px] transition-colors ${
+                    active ? "bg-zinc-100 font-medium text-[#111111]" : "text-[#52525B] hover:bg-zinc-50 hover:text-[#111111]"
                   }`}
                 >
                   <button
@@ -228,7 +233,7 @@ export default function TeamApp({ teamId }: { teamId: string }) {
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     title={s.title}
                   >
-                    <MessageSquare className={`h-4 w-4 shrink-0 ${active ? "text-indigo-600" : "text-slate-500"}`} />
+                    <MessageSquare className={`h-4 w-4 shrink-0 ${active ? "text-indigo-600" : "text-[#52525B]"}`} />
                     <span className="truncate">{s.title || "New Chat"}</span>
                   </button>
                   <button
@@ -238,7 +243,7 @@ export default function TeamApp({ teamId }: { teamId: string }) {
                       e.stopPropagation();
                       handleDeleteChat(s.id);
                     }}
-                    className="hidden shrink-0 rounded p-1 text-slate-500 hover:bg-zinc-200/70 hover:text-rose-600 group-hover:inline-flex"
+                    className="hidden shrink-0 rounded-lg p-1 text-[#52525B] hover:bg-zinc-200/70 hover:text-rose-600 group-hover:inline-flex"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -248,19 +253,19 @@ export default function TeamApp({ teamId }: { teamId: string }) {
           )}
         </div>
       </div>
-      <div className="mt-3 mb-3 shrink-0 border-t border-zinc-100 pt-3">
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3">
-          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-700">
+      <div className="mt-3 mb-1 shrink-0 border-t border-[#E5E5EA] pt-3">
+        <div className="rounded-2xl border border-[#E5E5EA] bg-[#FAFAFA] p-3.5">
+          <div className="mb-2 flex items-center justify-between text-[13px] font-semibold text-[#111111]">
             <span>Team memory</span>
-            <button className="font-mono text-xs font-medium text-slate-600 hover:text-zinc-950" title="Copy join code"
+            <button className="font-mono text-[12.5px] font-medium text-[#52525B] hover:text-[#111111]" title="Copy join code"
               onClick={() => { navigator.clipboard.writeText(data.team!.join_code); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
               {copied ? "Copied!" : data.team.join_code}
             </button>
           </div>
           <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5">
             {stats.map((x) => (
-              <div key={x.label} className="flex items-center justify-between text-xs">
-                <dt className="font-medium text-slate-600">{x.label}</dt><dd className="text-sm font-semibold tabular-nums text-zinc-950">{x.value}</dd>
+              <div key={x.label} className="flex items-center justify-between">
+                <dt className="text-[13px] font-medium text-[#52525B]">{x.label}</dt><dd className="text-[14.5px] font-semibold tabular-nums text-[#111111]">{x.value}</dd>
               </div>
             ))}
           </dl>
@@ -300,7 +305,7 @@ export default function TeamApp({ teamId }: { teamId: string }) {
         {tab === "Decisions" && <Decisions data={data} teamId={teamId} refresh={refresh} onAlertResolved={loadAlertCount} />}
         {tab === "Alerts" && <Alerts data={data} teamId={teamId} onAlertResolved={loadAlertCount} />}
         {tab === "Ingest" && <Sources data={data} teamId={teamId} refresh={refresh} onImported={onImported} />}
-        {tab === "Connectors" && <Connectors data={data} teamId={teamId} userId={session!.user.id} onImported={onImported} onOpenAlerts={() => setTab("Alerts")} />}
+        {tab === "Connectors" && <Connectors data={data} teamId={teamId} userId={session!.user.id} />}
         {tab === "History" && <History teamId={teamId} refresh={refresh} />}
       </div>
       </div>

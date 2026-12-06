@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { withUser, requireMember, fail } from "@/lib/server";
-import { parseWhatsApp } from "@/lib/whatsapp";
+import { parseWhatsAppOrMarkdown } from "@/lib/whatsapp";
 import { tagSender } from "@/lib/senderTags";
 import { ingestMessages } from "@/lib/ingest";
 
@@ -14,8 +14,13 @@ export async function POST(req: Request) {
     if (denied) return denied;
     if (!teamId || !text) return fail("teamId and text are required", 400);
     if (text.length > 5_000_000) return fail("File too large for the demo (max 5 MB)", 400);
-    const parsed = parseWhatsApp(text, process.env.CHAT_TZ_OFFSET || "+05:30");
-    if (!parsed.messages.length) return fail("No messages found. Is this a WhatsApp 'Export chat' .txt file?", 400);
+    const parsed = parseWhatsAppOrMarkdown(text, {
+      filename: filename || "WhatsApp chat",
+      tzOffset: process.env.CHAT_TZ_OFFSET || "+05:30",
+    });
+    if (!parsed.messages.length) {
+      return fail("No readable messages found in that .txt or .md file.", 400);
+    }
 
     const result = await ingestMessages(
       ctx.db, teamId, "whatsapp", filename || "WhatsApp chat",
@@ -24,6 +29,7 @@ export async function POST(req: Request) {
         sender: m.sender,
         sender_tag: tagSender(m.sender, { devNames, clientNames }),
         sent_at: m.sentAt,
+        subject: m.subject ?? null,
         body: m.body,
       })),
     );

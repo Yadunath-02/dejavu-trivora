@@ -12,7 +12,11 @@ from typing import Any, Optional
 
 from backend.db import get_supabase_client
 
-_ALERTS_PATH = Path(__file__).resolve().parent / "alerts_store.json"
+_ALERTS_PATH = (
+    Path("/tmp/alerts_store.json")
+    if os.environ.get("VERCEL")
+    else Path(__file__).resolve().parent / "alerts_store.json"
+)
 _LOCK = Lock()
 
 

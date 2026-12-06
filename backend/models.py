@@ -108,6 +108,7 @@ class QAResponse(BaseModel):
     confidence_note: str = ""
     proactive_insight: str = ""
     suggested_followups: list[str] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
     resolved_query: Optional[str] = None
     session_id: Optional[str] = None
     citations: list[Citation] = Field(default_factory=list)

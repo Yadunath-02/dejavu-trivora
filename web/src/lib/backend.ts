@@ -1,4 +1,15 @@
-const BACKEND_URL = (process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+function getBackendUrl(): string {
+  const configured = (process.env.NEXT_PUBLIC_BACKEND_URL || "").trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  if (
+    typeof window !== "undefined" &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1"
+  ) {
+    return "/svc/api";
+  }
+  return "http://127.0.0.1:8000";
+}
 
 export interface BackendConnector {
   provider: string;
@@ -12,6 +23,14 @@ export interface BackendConnector {
   synced_records?: number;
   last_synced_at?: string | null;
   syncing?: boolean;
+  name?: string;
+  description?: string;
+  config?: {
+    base_url?: string;
+    domain?: string;
+    email?: string;
+    extra?: string;
+  };
 }
 
 export interface BackendGoogleWorkspaceSummary {
@@ -78,6 +97,7 @@ export interface BackendChatResponse {
   confidence_note?: string;
   proactive_insight?: string;
   suggested_followups?: string[];
+  suggestions?: string[];
   citations: BackendCitation[];
   conflicts_found?: string[];
   related_people?: string[];
@@ -222,7 +242,7 @@ export interface BackendTimeline {
 }
 
 async function backendJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BACKEND_URL}${path}`, {
+  const res = await fetch(`${getBackendUrl()}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -249,6 +269,37 @@ export function connectBackendWithKey(provider: string, apiKey: string): Promise
   return backendJson(`/integrations/${encodeURIComponent(provider)}/connect`, {
     method: "POST",
     body: JSON.stringify({ api_key: apiKey }),
+  });
+}
+
+export function configureBackendConnector(payload: {
+  team_id?: string;
+  connector_id: string;
+  name?: string;
+  description?: string;
+  config: {
+    api_token?: string;
+    base_url?: string;
+    domain?: string;
+    email?: string;
+    extra?: string;
+  };
+}): Promise<{
+  provider: string;
+  display_name: string;
+  connected: boolean;
+  masked_key: string;
+  account_email?: string;
+}> {
+  return backendJson("/integrations/configure", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteBackendConnector(connectorId: string): Promise<{ provider: string; connected: boolean; deleted?: boolean }> {
+  return backendJson(`/integrations/${encodeURIComponent(connectorId)}`, {
+    method: "DELETE",
   });
 }
 
@@ -288,6 +339,7 @@ export function askBackendChat(payload: {
   session_id?: string;
   team_id?: string;
   project?: string;
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
 }): Promise<BackendChatResponse> {
   return backendJson<BackendChatResponse>("/chat", {
     method: "POST",
@@ -357,7 +409,7 @@ export async function uploadFileToBackend(
   if (opts.project) form.set("project", opts.project);
   if (opts.sourceLabel) form.set("source_label", opts.sourceLabel);
 
-  const res = await fetch(`${BACKEND_URL}/ingest/file`, {
+  const res = await fetch(`${getBackendUrl()}/ingest/file`, {
     method: "POST",
     body: form,
   });

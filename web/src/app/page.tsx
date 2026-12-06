@@ -9,5 +9,5 @@ export default function Home() {
   useEffect(() => {
     if (!loading) router.replace(session ? "/teams" : "/login");
   }, [loading, session, router]);
-  return <main className="flex flex-1 items-center justify-center text-muted text-sm">Loading Echo…</main>;
+  return <main className="flex flex-1 items-center justify-center text-muted text-sm">Loading DejaVu…</main>;
 }

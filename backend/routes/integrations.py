@@ -17,7 +17,9 @@ from backend.services.api_key_integrations import (
     build_google_provider_auth_url,
     complete_github_oauth_callback,
     complete_google_oauth_callback,
+    configure_connector,
     connect_with_api_key,
+    delete_connector_configuration,
     disconnect_api_key_provider,
     get_integrations_status,
     run_provider_sync_with_lock,
@@ -33,6 +35,24 @@ class ApiKeyConnectRequest(BaseModel):
     api_key: str = Field(..., min_length=1)
 
 
+class ConnectorConfigFields(BaseModel):
+    api_token: Optional[str] = None
+    base_url: Optional[str] = None
+    domain: Optional[str] = None
+    email: Optional[str] = None
+    extra: Optional[str] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class ConfigureConnectorRequest(BaseModel):
+    team_id: Optional[str] = None
+    connector_id: str = Field(..., min_length=1)
+    config: ConnectorConfigFields = Field(default_factory=ConnectorConfigFields)
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
 class ToggleAppRequest(BaseModel):
     enabled: bool
     redirect_after: Optional[str] = None
@@ -40,8 +60,26 @@ class ToggleAppRequest(BaseModel):
 
 @router.get("/status")
 def get_integrations_status_endpoint() -> dict[str, Any]:
-    """Return persistent connection status, masked keys, OAuth readiness & counts for all 6 apps."""
+    """Return persistent connection status for all connectors and Google Workspace app toggles."""
     return get_integrations_status()
+
+
+@router.post("/configure")
+def configure_connector_endpoint(payload: ConfigureConnectorRequest) -> dict[str, Any]:
+    """Persist credentials and settings for any catalog or custom connector."""
+    return configure_connector(
+        connector_id=payload.connector_id,
+        config=payload.config.model_dump(exclude_none=True),
+        team_id=payload.team_id,
+        name=payload.name,
+        description=payload.description,
+    )
+
+
+@router.delete("/{connector_id}")
+def delete_connector_endpoint(connector_id: str) -> dict[str, Any]:
+    """Disconnect and remove stored credentials for the specified connector."""
+    return delete_connector_configuration(connector_id)
 
 
 @router.get("")

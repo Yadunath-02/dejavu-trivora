@@ -1,21 +1,31 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Eye, EyeOff, MoreHorizontal, Search, X } from "lucide-react";
-import PageHeader from "./PageHeader";
+import {
+  ArrowLeft,
+  Check,
+  Eye,
+  EyeOff,
+  MoreHorizontal,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import { BrandLogo } from "./BrandIcons";
-import type { ImportResult, TeamData } from "./TeamApp";
+import type { TeamData } from "./TeamApp";
 import { api, fmtTime } from "@/lib/client";
 import { supabaseBrowser } from "@/lib/supabase";
 import {
-  connectBackendWithKey,
-  disconnectBackendProvider,
+  configureBackendConnector,
+  deleteBackendConnector,
   fetchBackendAuthUrl,
   fetchBackendIntegrationsStatus,
+  syncBackendProvider,
   toggleGoogleWorkspaceApp,
   type BackendConnector,
   type BackendGoogleWorkspaceSummary,
 } from "@/lib/backend";
+import { CONNECTOR_CATALOG, type CatalogConnector } from "@/lib/connectors-catalog";
 
 type Conn = {
   id: string;
@@ -26,80 +36,36 @@ type Conn = {
   updated_at: string;
 };
 
-type TopConnectorDef = {
-  id: "google_workspace" | "github" | "slack" | "microsoft_teams";
-  name: string;
-  subtitle: string;
-  authMode: "google_workspace" | "github" | "token";
-  tokenLabel?: string;
-  tokenPlaceholder?: string;
-  extraFields?: { key: string; label: string; placeholder: string }[];
+type ConfigFormPayload = {
+  api_token?: string;
+  base_url?: string;
+  domain?: string;
+  email?: string;
+  extra?: string;
 };
-
-const TOP_CONNECTORS: TopConnectorDef[] = [
-  {
-    id: "google_workspace",
-    name: "Google Workspace",
-    subtitle: "Gmail, Drive, and Calendar",
-    authMode: "google_workspace",
-  },
-  {
-    id: "github",
-    name: "GitHub",
-    subtitle: "Repositories, PRs, and issues",
-    authMode: "github",
-    tokenLabel: "Personal access token",
-    tokenPlaceholder: "ghp_...",
-    extraFields: [{ key: "repos", label: "Repositories (optional)", placeholder: "org/repo1, org/repo2" }],
-  },
-  {
-    id: "slack",
-    name: "Slack",
-    subtitle: "Channels and team threads",
-    authMode: "token",
-    tokenLabel: "Bot user OAuth token",
-    tokenPlaceholder: "xoxb-...",
-    extraFields: [{ key: "channels", label: "Channel IDs (optional)", placeholder: "C01234567" }],
-  },
-  {
-    id: "microsoft_teams",
-    name: "Microsoft Teams",
-    subtitle: "Channels and meeting notes",
-    authMode: "token",
-    tokenLabel: "Graph API access token",
-    tokenPlaceholder: "eyJ...",
-    extraFields: [{ key: "teamId", label: "Team ID (optional)", placeholder: "00000000-0000-..." }],
-  },
-];
-
-const GOOGLE_APPS = [
-  { id: "gmail", name: "Gmail", subtitle: "Emails and threads" },
-  { id: "google_drive", name: "Google Drive", subtitle: "Docs, sheets, and files" },
-  { id: "google_calendar", name: "Google Calendar", subtitle: "Events and agendas" },
-] as const;
 
 export default function Connectors({
   data,
   teamId,
   userId,
-  onOpenAlerts,
 }: {
   data: TeamData;
   teamId: string;
   userId: string;
-  onImported?: (r: ImportResult) => void;
-  onOpenAlerts?: () => void;
 }) {
   const [mine, setMine] = useState<Record<string, Conn>>({});
   const [backendConns, setBackendConns] = useState<Record<string, BackendConnector>>({});
   const [gwSummary, setGwSummary] = useState<BackendGoogleWorkspaceSummary | null>(null);
   const [optimisticApps, setOptimisticApps] = useState<Record<string, boolean>>({});
-  const [search, setSearch] = useState("");
-  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [modalConnector, setModalConnector] = useState<TopConnectorDef | null>(null);
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [showInlineSetup, setShowInlineSetup] = useState(false);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     const sb = supabaseBrowser();
@@ -121,7 +87,6 @@ export default function Connectors({
     load();
   }, [load]);
 
-  // Poll backend status every 15 seconds so background sync counts and live statuses update automatically
   useEffect(() => {
     const id = setInterval(() => {
       load();
@@ -130,36 +95,55 @@ export default function Connectors({
   }, [load]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const connected = params.get("connected");
-      const oauthErr = params.get("oauth_error");
-      if (connected) {
-        setToast({
-          ok: true,
-          text: `${connected === "google_workspace" ? "Google Workspace" : connected.replace("_", " ")} connected. Auto-syncing in background.`,
-        });
-        if (connected === "google_workspace" || connected === "gmail" || connected === "google_drive" || connected === "google_calendar") {
-          setWorkspaceOpen(true);
-        }
-        params.delete("connected");
-        const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
-        window.history.replaceState({}, "", clean);
-        load();
-      } else if (oauthErr) {
-        setToast({ ok: false, text: oauthErr });
-        params.delete("oauth_error");
-        const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
-        window.history.replaceState({}, "", clean);
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get("connected");
+    const oauthErr = params.get("oauth_error");
+    if (connected) {
+      setToast({
+        ok: true,
+        text: `${connected === "google_workspace" ? "Google Workspace" : connected.replace("_", " ")} connected.`,
+      });
+      if (
+        connected === "google_workspace" ||
+        connected === "gmail" ||
+        connected === "google_drive" ||
+        connected === "google_calendar"
+      ) {
+        setSelectedId("google_workspace");
+      } else if (connected === "github") {
+        setSelectedId("github");
       }
+      params.delete("connected");
+      const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+      window.history.replaceState({}, "", clean);
+      load();
+    } else if (oauthErr) {
+      setToast({ ok: false, text: oauthErr });
+      params.delete("oauth_error");
+      const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+      window.history.replaceState({}, "", clean);
     }
   }, [load]);
 
   useEffect(() => {
     if (!toast) return;
-    const id = setTimeout(() => setToast(null), 5000);
+    const id = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(id);
   }, [toast]);
+
+  // Close quick menu when clicking outside
+  useEffect(() => {
+    if (!menuOpenId) return;
+    const onDocClick = () => setMenuOpenId(null);
+    window.addEventListener("click", onDocClick);
+    return () => window.removeEventListener("click", onDocClick);
+  }, [menuOpenId]);
+
+  const gwAppMap = useMemo(
+    () => Object.fromEntries((gwSummary?.apps ?? []).map((app) => [app.provider, app])),
+    [gwSummary]
+  );
 
   const isGwConnected = Boolean(
     gwSummary?.connected ||
@@ -171,35 +155,103 @@ export default function Connectors({
       mine.google_calendar?.config?.masked
   );
 
-  function isTopConnected(id: TopConnectorDef["id"]) {
-    if (id === "google_workspace") return isGwConnected;
-    return Boolean(backendConns[id]?.connected || mine[id]?.config?.masked);
-  }
+  const isGithubConnected = Boolean(backendConns.github?.connected || mine.github?.config?.masked);
 
-  function isAppEnabled(appId: string) {
-    if (appId in optimisticApps) return optimisticApps[appId];
-    return Boolean(backendConns[appId]?.connected || mine[appId]?.config?.masked);
-  }
+  const isAppEnabled = useCallback(
+    (appId: string) => {
+      if (appId in optimisticApps) return optimisticApps[appId];
+      if (appId === "google_docs" || appId === "google_sheets" || appId === "google_slides") {
+        const driveOn =
+          "google_drive" in optimisticApps
+            ? optimisticApps.google_drive
+            : Boolean(backendConns.google_drive?.connected || gwAppMap.google_drive?.connected || mine.google_drive?.config?.masked);
+        if (!driveOn) return false;
+        if (appId in gwAppMap) return Boolean(gwAppMap[appId].connected);
+        const sbSetting = mine.google_drive?.config?.[appId];
+        if (sbSetting === "false") return false;
+        return true;
+      }
+      if (appId in gwAppMap) return Boolean(gwAppMap[appId].connected);
+      return Boolean(backendConns[appId]?.connected || mine[appId]?.config?.masked);
+    },
+    [optimisticApps, gwAppMap, backendConns, mine]
+  );
 
-  const connectedCount = TOP_CONNECTORS.filter((c) => isTopConnected(c.id)).length;
+  const allCatalogEntries = useMemo<CatalogConnector[]>(() => {
+    const customMapped: CatalogConnector[] = Object.values(backendConns)
+      .filter((b) => b.provider.startsWith("custom_") && b.connected)
+      .map((b) => {
+        const cname = b.name || b.display_name || "Custom Connector";
+        return {
+          id: b.provider,
+          name: cname,
+          category: "Custom MCP / API",
+          description: b.description || "Custom MCP server or read-only API endpoint.",
+          iconKey: "custom",
+          mode: "configurable",
+          authType: "api_token",
+          signInLabel: "Custom Endpoint / API Key",
+          capabilities: [
+            `Query records and context exposed by ${cname}`,
+            "Include custom endpoint data in Ask DejaVu answers",
+          ],
+          readOnlyScopes: ["custom:read"],
+          envVars: [],
+          inputLabel: "Bearer Token (optional)",
+          inputPlaceholder: "sk-...",
+          extraFields: [
+            { key: "base_url", label: "Endpoint URL", placeholder: "https://mcp.company.internal/sse", required: true },
+          ],
+        };
+      });
+    return [...CONNECTOR_CATALOG, ...customMapped];
+  }, [backendConns]);
+
+  const isItemInstalled = useCallback(
+    (item: CatalogConnector) => {
+      if (item.id === "google_workspace") return isGwConnected;
+      if (item.id === "github") return isGithubConnected;
+      return Boolean(backendConns[item.id]?.connected);
+    },
+    [isGwConnected, isGithubConnected, backendConns]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return allCatalogEntries;
+    return allCatalogEntries.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q)
+    );
+  }, [allCatalogEntries, search]);
+
+  const installedItems = useMemo(
+    () => filteredItems.filter((c) => isItemInstalled(c)),
+    [filteredItems, isItemInstalled]
+  );
+
+  const availableItems = useMemo(
+    () => filteredItems.filter((c) => !isItemInstalled(c)),
+    [filteredItems, isItemInstalled]
+  );
+
+  const selectedConnector = useMemo(
+    () => allCatalogEntries.find((c) => c.id === selectedId) ?? null,
+    [allCatalogEntries, selectedId]
+  );
+
   const providerKinds = new Set(["gmail", "google_drive", "google_calendar", "github", "slack", "microsoft_teams"]);
   const kindOf = new Map(data.sources.map((s) => [s.id, s.kind]));
   const localSynced = data.messages.filter((m) => providerKinds.has(kindOf.get(m.source_id) ?? "")).length;
-  const backendSynced = Object.values(backendConns).reduce((acc, c) => acc + (c.synced_records || 0), 0);
-  const totalSynced = Math.max(localSynced, backendSynced);
-
-  const filteredConnectors = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return TOP_CONNECTORS;
-    return TOP_CONNECTORS.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.subtitle.toLowerCase().includes(q)
-    );
-  }, [search]);
+  const gwSyncedCount = gwSummary?.synced_records || localSynced;
 
   async function handleOAuthStart(provider: string) {
     setBusyProvider(provider);
     try {
-      const redirectAfter = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : undefined;
+      const redirectAfter =
+        typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : undefined;
       const { auth_url } = await fetchBackendAuthUrl(provider, redirectAfter);
       window.location.href = auth_url;
     } catch (e) {
@@ -210,41 +262,83 @@ export default function Connectors({
 
   async function handleToggleGoogleApp(appId: string, appName: string) {
     const next = !isAppEnabled(appId);
-    setOptimisticApps((prev) => ({ ...prev, [appId]: next }));
+    const updates: Record<string, boolean> = { [appId]: next };
+    if (appId === "google_drive") {
+      updates.google_docs = next;
+      updates.google_sheets = next;
+      updates.google_slides = next;
+    }
+    setOptimisticApps((prev) => ({ ...prev, ...updates }));
     setBusyProvider(appId);
     try {
-      const redirectAfter = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : undefined;
+      const redirectAfter =
+        typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : undefined;
       const res = await toggleGoogleWorkspaceApp(appId, next, redirectAfter);
       if (res.requires_auth && res.auth_url) {
         window.location.href = res.auth_url;
         return;
       }
+      if (appId === "google_docs" || appId === "google_sheets" || appId === "google_slides") {
+        await api("/api/connectors/connect", {
+          teamId,
+          provider: "google_drive",
+          settings: { [appId]: next ? "true" : "false" },
+        }).catch(() => {});
+      }
       setToast({
         ok: true,
-        text: next ? `${appName} enabled — syncing in background.` : `${appName} paused.`,
+        text: next ? `${appName} enabled.` : `${appName} paused.`,
       });
       await load();
     } catch (e) {
-      setOptimisticApps((prev) => ({ ...prev, [appId]: !next }));
+      const rollback: Record<string, boolean> = { [appId]: !next };
+      if (appId === "google_drive") {
+        rollback.google_docs = !next;
+        rollback.google_sheets = !next;
+        rollback.google_slides = !next;
+      }
+      setOptimisticApps((prev) => ({ ...prev, ...rollback }));
       setToast({ ok: false, text: (e as Error).message });
     } finally {
       setBusyProvider(null);
     }
   }
 
-  async function handleDisconnect(provider: string, label: string) {
-    setBusyProvider(provider);
+  async function handleSyncNow(id: string, name: string) {
+    setSyncingId(id);
+    setMenuOpenId(null);
     try {
-      await disconnectBackendProvider(provider).catch(() => {});
-      if (provider === "google_workspace") {
-        await Promise.all(
-          GOOGLE_APPS.map((a) => api("/api/connectors/disconnect", { teamId, provider: a.id }).catch(() => {}))
-        );
-      } else {
-        await api("/api/connectors/disconnect", { teamId, provider }).catch(() => {});
-      }
-      setToast({ ok: true, text: `${label} disconnected.` });
+      await syncBackendProvider(id);
+      setToast({ ok: true, text: `${name} synced.` });
       await load();
+    } catch (e) {
+      setToast({ ok: false, text: (e as Error).message });
+    } finally {
+      setSyncingId(null);
+    }
+  }
+
+  async function handleDisconnect(item: CatalogConnector) {
+    setMenuOpenId(null);
+    setBusyProvider(item.id);
+    try {
+      await deleteBackendConnector(item.id);
+      if (item.mode === "live_oauth") {
+        if (item.id === "google_workspace") {
+          await Promise.all(
+            ["gmail", "google_drive", "google_calendar"].map((sub) =>
+              api("/api/connectors/disconnect", { teamId, provider: sub }).catch(() => {})
+            )
+          );
+        } else {
+          await api("/api/connectors/disconnect", { teamId, provider: item.id }).catch(() => {});
+        }
+      }
+      if (item.id.startsWith("custom_") && selectedId === item.id) {
+        setSelectedId(null);
+      }
+      await load();
+      setToast({ ok: true, text: `${item.name} disconnected.` });
     } catch (e) {
       setToast({ ok: false, text: (e as Error).message });
     } finally {
@@ -253,297 +347,282 @@ export default function Connectors({
   }
 
   return (
-    <div className="flex h-full flex-col">
-      <PageHeader
-        title="Connectors"
-        actions={
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="hidden items-center gap-1.5 sm:flex">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                {connectedCount} / {TOP_CONNECTORS.length} Connected
-              </span>
-              <span className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 tabular-nums">
-                {totalSynced} Synced
-              </span>
-              <button
-                type="button"
-                onClick={onOpenAlerts}
-                className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100 tabular-nums"
-              >
-                {data.alerts.length} Alerts
-              </button>
+    <div className="min-h-full bg-white text-[#111111]">
+      {selectedConnector ? (
+        <ConnectorDetailView
+          key={selectedConnector.id}
+          connector={selectedConnector}
+          installed={isItemInstalled(selectedConnector)}
+          accountEmail={
+            selectedConnector.id === "google_workspace"
+              ? gwSummary?.account_email || backendConns.gmail?.account_email
+              : selectedConnector.id === "github"
+                ? backendConns.github?.account_email || backendConns.github?.masked_key || mine.github?.config?.masked
+                : backendConns[selectedConnector.id]?.account_email ||
+                  backendConns[selectedConnector.id]?.masked_key
+          }
+          savedConfig={backendConns[selectedConnector.id]?.config}
+          syncCount={
+            selectedConnector.id === "google_workspace"
+              ? gwSyncedCount
+              : selectedConnector.id === "github"
+                ? backendConns.github?.synced_records || 0
+                : undefined
+          }
+          lastSyncedAt={
+            selectedConnector.id === "google_workspace"
+              ? gwSummary?.last_synced_at
+              : selectedConnector.id === "github"
+                ? backendConns.github?.last_synced_at
+                : undefined
+          }
+          isSyncing={
+            syncingId === selectedConnector.id ||
+            (selectedConnector.id === "google_workspace"
+              ? Boolean(gwSummary?.syncing)
+              : Boolean(backendConns[selectedConnector.id]?.syncing))
+          }
+          busy={busyProvider !== null}
+          showInlineSetup={showInlineSetup}
+          isAppEnabled={isAppEnabled}
+          onBack={() => {
+            setSelectedId(null);
+            setShowInlineSetup(false);
+          }}
+          onConnect={() => {
+            if (selectedConnector.id === "google_workspace" || selectedConnector.id === "github") {
+              void handleOAuthStart(selectedConnector.id);
+            } else {
+              setShowInlineSetup((v) => !v);
+            }
+          }}
+          onToggleInlineSetup={() => setShowInlineSetup((v) => !v)}
+          onDisconnect={() => void handleDisconnect(selectedConnector)}
+          onToggleSubApp={(appId, appName) => void handleToggleGoogleApp(appId, appName)}
+          onSyncNow={() => void handleSyncNow(selectedConnector.id, selectedConnector.name)}
+          onSaveConfig={async (cfg) => {
+            setBusyProvider(selectedConnector.id);
+            try {
+              await configureBackendConnector({
+                team_id: teamId,
+                connector_id: selectedConnector.id,
+                name: selectedConnector.name,
+                description: selectedConnector.description,
+                config: cfg,
+              });
+              if (selectedConnector.id === "github" && cfg.api_token) {
+                await api("/api/connectors/connect", {
+                  teamId,
+                  provider: "github",
+                  key: cfg.api_token,
+                  settings: {},
+                }).catch(() => {});
+              }
+              setShowInlineSetup(false);
+              setToast({ ok: true, text: `${selectedConnector.name} connected.` });
+              await load();
+            } catch (e) {
+              setToast({ ok: false, text: (e as Error).message });
+            } finally {
+              setBusyProvider(null);
+            }
+          }}
+        />
+      ) : (
+        <div className="mx-auto max-w-4xl px-6 py-8">
+          {/* Header Row */}
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h1 className="text-[28px] font-semibold tracking-[-0.02em] text-[#111111]">Connectors</h1>
+              <p className="mt-1 text-[15px] leading-[1.45] text-[#52525B]">Connect your tools to get more done</p>
             </div>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search connectors..."
-                className="input w-52 pl-9 text-sm sm:w-60"
-              />
-            </div>
-          </div>
-        }
-      />
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <div className="mx-auto w-full max-w-5xl">
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {filteredConnectors.map((c) => {
-              const connected = isTopConnected(c.id);
-              const isSyncing =
-                c.id === "google_workspace" ? Boolean(gwSummary?.syncing) : Boolean(backendConns[c.id]?.syncing);
-              const lastSyncedAt =
-                c.id === "google_workspace" ? gwSummary?.last_synced_at : backendConns[c.id]?.last_synced_at;
-              const accountLabel =
-                c.id === "google_workspace"
-                  ? gwSummary?.account_email || backendConns.gmail?.account_email
-                  : backendConns[c.id]?.account_email || backendConns[c.id]?.masked_key || mine[c.id]?.config?.masked;
-
-              return (
-                <article
-                  key={c.id}
-                  onClick={() => {
-                    if (c.id === "google_workspace") setWorkspaceOpen(true);
-                    else setModalConnector(c);
-                  }}
-                  className="card flex cursor-pointer flex-col p-5 transition-all hover:border-zinc-300 hover:shadow-sm"
-                >
-                  {/* Top Row */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-200/80 bg-zinc-50/70">
-                        <BrandLogo provider={c.id} size={28} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <h3 className="text-base font-semibold text-slate-900">{c.name}</h3>
-                        <p className="mt-0.5 truncate text-sm text-slate-500">
-                          {connected && accountLabel ? accountLabel : c.subtitle}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div
-                      className="flex shrink-0 items-center gap-2"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {connected ? (
-                        <>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
-                            <Check className="h-3.5 w-3.5" />
-                            Connected
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={`${c.name} settings`}
-                            onClick={() => {
-                              if (c.id === "google_workspace") setWorkspaceOpen(true);
-                              else setModalConnector(c);
-                            }}
-                            className="grid h-8 w-8 place-items-center rounded-lg border border-zinc-200 bg-white text-slate-600 hover:bg-zinc-50 hover:text-zinc-950"
-                          >
-                            <MoreHorizontal className="h-4 w-4" />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (c.id === "google_workspace") setWorkspaceOpen(true);
-                            else setModalConnector(c);
-                          }}
-                          className="btn-primary btn-sm"
-                        >
-                          Connect
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Bottom Row (connected apps only) */}
-                  {connected && (
-                    <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1.5 font-medium">
-                        {isSyncing ? (
-                          <>
-                            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
-                            <span className="text-emerald-700">Syncing...</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                            <span>Auto-sync active</span>
-                          </>
-                        )}
-                      </span>
-                      <span>
-                        {lastSyncedAt ? `Last synced ${fmtTime(lastSyncedAt)}` : "Up to date"}
-                      </span>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Unified Google Workspace Modal with Per-App ON/OFF Toggles */}
-      {workspaceOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-4 backdrop-blur-[1px]"
-          onClick={() => setWorkspaceOpen(false)}
-        >
-          <div
-            className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-zinc-100 p-5">
-              <div className="flex items-center gap-3.5">
-                <BrandLogo provider="google_workspace" size={42} />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg font-semibold text-zinc-950">Google Workspace</h2>
-                    {isGwConnected && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
-                        <Check className="h-3.5 w-3.5" /> Connected
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-sm text-slate-600">
-                    {gwSummary?.account_email || backendConns.gmail?.account_email || "Gmail, Drive, and Calendar"}
-                  </p>
-                </div>
+            <div className="flex items-center gap-2.5">
+              <div className="relative flex-1 sm:flex-initial">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#52525B]" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search"
+                  aria-label="Search connectors"
+                  className="h-10 w-full rounded-full border border-[#E5E5EA] bg-[#FAFAFA] pl-10 pr-4 text-[14px] text-[#111111] placeholder:text-[#52525B] transition focus:border-[#111111]/40 focus:bg-white focus:outline-none sm:w-60"
+                />
               </div>
               <button
                 type="button"
-                aria-label="Close"
-                onClick={() => setWorkspaceOpen(false)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-zinc-100 hover:text-zinc-900"
+                onClick={() => setCustomOpen(true)}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-[#E5E5EA] bg-[#FAFAFA] px-4 text-[14px] font-medium text-[#111111] transition hover:bg-neutral-100"
               >
-                <X className="h-4 w-4" />
+                <Plus className="h-4 w-4" />
+                Custom
               </button>
             </div>
+          </div>
 
-            <div className="space-y-3.5 p-6">
-              {GOOGLE_APPS.map((app) => {
-                const appConn = backendConns[app.id];
-                const appOn = isAppEnabled(app.id);
-                const appSyncing = Boolean(appConn?.syncing);
-                const toggling = busyProvider === app.id;
-                return (
-                  <div
-                    key={app.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-4 py-3.5"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="grid h-10 w-10 place-items-center rounded-lg border border-zinc-200 bg-white">
-                        <BrandLogo provider={app.id} size={24} />
+          {/* Section 1: Installed */}
+          <section className="mt-9">
+            <h2 className="mb-3 text-[14.5px] font-semibold text-[#52525B]">Installed ({installedItems.length})</h2>
+            {installedItems.length === 0 ? (
+              <p className="py-3 text-[14px] text-[#52525B]">No installed connectors match your filter.</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-x-8 gap-y-2 md:grid-cols-2">
+                {installedItems.map((item) => {
+                  const menuOpen = menuOpenId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setShowInlineSetup(false);
+                        setSelectedId(item.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setShowInlineSetup(false);
+                          setSelectedId(item.id);
+                        }
+                      }}
+                      className="relative flex cursor-pointer items-center gap-4 rounded-2xl px-3.5 py-3.5 transition hover:bg-neutral-100/80"
+                    >
+                      <div className="grid h-11 w-11 shrink-0 place-items-center">
+                        <BrandLogo provider={item.iconKey} size={40} />
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[15px] font-medium text-zinc-950">{app.name}</span>
-                          {appOn && appSyncing && (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
-                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                              Syncing...
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[13px] text-slate-600">
-                          {appOn
-                            ? appConn?.synced_records
-                              ? `${appConn.synced_records} synced`
-                              : "Auto-sync on"
-                            : app.subtitle}
-                          {appOn && appConn?.last_synced_at ? ` · ${fmtTime(appConn.last_synced_at)}` : ""}
-                        </p>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[16px] font-semibold text-[#111111]">{item.name}</div>
+                        <p className="mt-0.5 truncate text-[13.5px] leading-[1.45] text-[#52525B]">{item.description}</p>
+                      </div>
+
+                      <div
+                        className="relative shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          aria-label={`${item.name} actions`}
+                          onClick={() => setMenuOpenId(menuOpen ? null : item.id)}
+                          className="grid h-8 w-8 place-items-center rounded-full text-[#52525B] transition hover:bg-neutral-200/70 hover:text-[#111111]"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+
+                        {menuOpen && (
+                          <div className="absolute right-0 top-9 z-30 w-44 rounded-2xl border border-[#E5E5EA] bg-white py-1.5 text-[13.5px] font-medium shadow-lg">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpenId(null);
+                                setShowInlineSetup(false);
+                                setSelectedId(item.id);
+                              }}
+                              className="block w-full px-4 py-2 text-left text-[#111111] transition hover:bg-zinc-50"
+                            >
+                              View details
+                            </button>
+                            {item.mode === "live_oauth" && (
+                              <button
+                                type="button"
+                                onClick={() => void handleSyncNow(item.id, item.name)}
+                                className="block w-full px-4 py-2 text-left text-[#111111] transition hover:bg-zinc-50"
+                              >
+                                Sync now
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDisconnect(item)}
+                              className="block w-full px-4 py-2 text-left text-rose-600 transition hover:bg-rose-50"
+                            >
+                              Disconnect
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
+          {/* Section 2: All */}
+          <section className="mt-10">
+            <h2 className="mb-3 text-[14.5px] font-semibold text-[#52525B]">All ({availableItems.length})</h2>
+            {availableItems.length === 0 ? (
+              <p className="py-3 text-[14px] text-[#52525B]">No other connectors match your search.</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-x-8 gap-y-2 md:grid-cols-2">
+                {availableItems.map((item) => (
+                  <div
+                    key={item.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setShowInlineSetup(false);
+                      setSelectedId(item.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setShowInlineSetup(false);
+                        setSelectedId(item.id);
+                      }
+                    }}
+                    className="flex cursor-pointer items-center gap-4 rounded-2xl px-3.5 py-3.5 transition hover:bg-neutral-100/80"
+                  >
+                    <div className="grid h-11 w-11 shrink-0 place-items-center">
+                      <BrandLogo provider={item.iconKey} size={40} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[16px] font-semibold text-[#111111]">{item.name}</div>
+                      <p className="mt-0.5 truncate text-[13.5px] leading-[1.45] text-[#52525B]">{item.description}</p>
+                    </div>
                     <button
                       type="button"
-                      role="switch"
-                      aria-checked={appOn}
-                      aria-label={`Toggle ${app.name}`}
-                      disabled={toggling || busyProvider === "google_workspace"}
-                      onClick={() => handleToggleGoogleApp(app.id, app.name)}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-zinc-900/20 disabled:opacity-50 ${
-                        appOn ? "bg-emerald-500" : "bg-zinc-300"
-                      }`}
+                      aria-label={`Open ${item.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowInlineSetup(false);
+                        setSelectedId(item.id);
+                      }}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[#52525B] transition hover:bg-neutral-200/70 hover:text-[#111111]"
                     >
-                      <span
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                          appOn ? "translate-x-5" : "translate-x-0"
-                        }`}
-                      />
+                      <Plus className="h-4 w-4" />
                     </button>
                   </div>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 border-t border-zinc-100 px-5 py-4">
-              {isGwConnected ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={busyProvider !== null}
-                    onClick={() => handleDisconnect("google_workspace", "Google Workspace")}
-                    className="text-xs font-medium text-rose-600 hover:text-rose-700 disabled:opacity-50"
-                  >
-                    {busyProvider === "google_workspace" ? "Disconnecting…" : "Disconnect"}
-                  </button>
-                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-500">
-                    <span
-                      className={`h-2 w-2 rounded-full bg-emerald-500 ${gwSummary?.syncing ? "animate-pulse" : ""}`}
-                    />
-                    {gwSummary?.syncing ? "Syncing..." : "Auto-sync on"}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setWorkspaceOpen(false)}
-                    className="btn-ghost h-9 px-3 text-xs"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyProvider !== null}
-                    onClick={() => handleOAuthStart("google_workspace")}
-                    className="btn-primary h-9 px-4 text-xs"
-                  >
-                    {busyProvider === "google_workspace" ? "Redirecting…" : "Continue with Google"}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
-      {/* Token / OAuth Modal for GitHub, Slack, Microsoft Teams */}
-      {modalConnector && (
-        <ConnectorConfigModal
-          connector={modalConnector}
-          connected={isTopConnected(modalConnector.id)}
-          existingConfig={mine[modalConnector.id]?.config}
-          maskedKey={backendConns[modalConnector.id]?.masked_key || mine[modalConnector.id]?.config?.masked}
-          teamId={teamId}
-          onClose={() => setModalConnector(null)}
-          onOAuth={() => handleOAuthStart(modalConnector.id)}
-          onDisconnect={async () => {
-            await handleDisconnect(modalConnector.id, modalConnector.name);
-            setModalConnector(null);
-          }}
-          onSaved={async () => {
-            setModalConnector(null);
-            setToast({ ok: true, text: `${modalConnector.name} connected — syncing in background.` });
-            await load();
+      {/* Minimal + Custom Connector Modal */}
+      {customOpen && (
+        <CustomConnectorModal
+          onClose={() => setCustomOpen(false)}
+          onAdd={async (item) => {
+            setBusyProvider("custom");
+            try {
+              await configureBackendConnector({
+                team_id: teamId,
+                connector_id: item.id,
+                name: item.name,
+                description: item.description,
+                config: {
+                  base_url: item.baseUrl,
+                  api_token: item.apiToken || undefined,
+                },
+              });
+              setCustomOpen(false);
+              await load();
+              setToast({ ok: true, text: `${item.name} added.` });
+            } catch (e) {
+              setToast({ ok: false, text: (e as Error).message });
+            } finally {
+              setBusyProvider(null);
+            }
           }}
         />
       )}
@@ -551,8 +630,8 @@ export default function Connectors({
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border bg-white px-4 py-3 text-sm shadow-lg ${
-            toast.ok ? "border-emerald-200 text-emerald-800" : "border-rose-200 text-rose-700"
+          className={`fixed bottom-5 right-5 z-50 rounded-full border bg-white px-4 py-2 text-[13px] font-medium shadow-md ${
+            toast.ok ? "border-[#E5E5EA] text-[#111111]" : "border-rose-200 text-rose-700"
           }`}
         >
           {toast.text}
@@ -562,184 +641,410 @@ export default function Connectors({
   );
 }
 
-function ConnectorConfigModal({
+function ConnectorDetailView({
   connector,
-  connected,
-  existingConfig,
-  maskedKey,
-  teamId,
-  onClose,
-  onOAuth,
+  installed,
+  accountEmail,
+  savedConfig,
+  syncCount,
+  lastSyncedAt,
+  isSyncing,
+  busy,
+  showInlineSetup,
+  isAppEnabled,
+  onBack,
+  onConnect,
+  onToggleInlineSetup,
   onDisconnect,
-  onSaved,
+  onToggleSubApp,
+  onSyncNow,
+  onSaveConfig,
 }: {
-  connector: TopConnectorDef;
-  connected: boolean;
-  existingConfig?: Record<string, string>;
-  maskedKey?: string;
-  teamId: string;
-  onClose: () => void;
-  onOAuth: () => void;
-  onDisconnect: () => Promise<void>;
-  onSaved: () => Promise<void>;
+  connector: CatalogConnector;
+  installed: boolean;
+  accountEmail?: string | null;
+  savedConfig?: BackendConnector["config"];
+  syncCount?: number;
+  lastSyncedAt?: string | null;
+  isSyncing?: boolean;
+  busy: boolean;
+  showInlineSetup: boolean;
+  isAppEnabled: (appId: string) => boolean;
+  onBack: () => void;
+  onConnect: () => void;
+  onToggleInlineSetup: () => void;
+  onDisconnect: () => void;
+  onToggleSubApp: (appId: string, appName: string) => void;
+  onSyncNow: () => void;
+  onSaveConfig: (config: ConfigFormPayload) => Promise<void>;
 }) {
-  const [token, setToken] = useState("");
-  const [show, setShow] = useState(false);
-  const [showTokenForm, setShowTokenForm] = useState(connector.authMode === "token" || connected);
-  const [settings, setSettings] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const f of connector.extraFields ?? []) {
-      init[f.key] = existingConfig?.[f.key] ?? "";
-    }
-    return init;
+  const [tokenVal, setTokenVal] = useState("");
+  const [extraVals, setExtraVals] = useState<Record<string, string>>({
+    base_url: savedConfig?.base_url ?? "",
+    domain: savedConfig?.domain ?? "",
+    email: savedConfig?.email ?? "",
+    extra: savedConfig?.extra ?? "",
   });
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
+  const [showSecret, setShowSecret] = useState(false);
+
+  const canSave =
+    Boolean(tokenVal.trim()) ||
+    Boolean(connector.id.startsWith("custom_") && extraVals.base_url?.trim());
+
+  return (
+    <div className="mx-auto max-w-4xl px-6 py-8">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-2 rounded-full bg-neutral-100 px-4 py-2 text-[14px] font-medium text-[#111111] transition hover:bg-neutral-200/80"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        Connectors
+      </button>
+
+      <div className="mx-auto mt-8 max-w-2xl space-y-8">
+        {/* 1. Hero Row */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-3">
+            <div className="inline-flex">
+              <BrandLogo provider={connector.iconKey} size={52} />
+            </div>
+            <div>
+              <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#111111]">{connector.name}</h1>
+              <p className="mt-1.5 max-w-lg text-[15px] leading-[1.6] text-[#52525B]">
+                {connector.description}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 sm:pt-1">
+            {installed ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onDisconnect}
+                className="rounded-full border border-[#E5E5EA] bg-white px-5 py-2.5 text-[14px] font-medium text-[#111111] transition hover:bg-neutral-100 disabled:opacity-50"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onConnect}
+                className="rounded-full bg-[#111111] px-5 py-2.5 text-[14px] font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50"
+              >
+                {busy ? "Connecting…" : "Connect"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Inline token / configuration drawerless setup for configurable apps or GitHub PAT */}
+        {(showInlineSetup || (!installed && connector.id === "github")) && (
+          <div className="space-y-3 rounded-2xl border border-[#E5E5EA] bg-[#FAFAFA] p-4">
+            {connector.id === "github" && !showInlineSetup ? (
+              <button
+                type="button"
+                onClick={onToggleInlineSetup}
+                className="text-[13.5px] font-medium text-[#52525B] hover:text-[#111111]"
+              >
+                Use a personal access token instead →
+              </button>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!canSave) return;
+                  void onSaveConfig({
+                    api_token: tokenVal.trim() || undefined,
+                    base_url: extraVals.base_url?.trim() || undefined,
+                    domain: extraVals.domain?.trim() || undefined,
+                    email: extraVals.email?.trim() || undefined,
+                    extra: extraVals.extra?.trim() || undefined,
+                  }).then(() => setTokenVal(""));
+                }}
+                className="space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <label className="text-[13.5px] font-semibold text-[#111111]">
+                    {connector.inputLabel || "API Token / OAuth Client ID"}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={onToggleInlineSetup}
+                    className="text-[13.5px] font-medium text-[#52525B] hover:text-[#111111]"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {connector.extraFields && connector.extraFields.length > 0 && (
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {connector.extraFields.map((field) => (
+                      <div key={field.key} className={connector.extraFields?.length === 1 ? "sm:col-span-2" : ""}>
+                        <label className="mb-1 block text-[12.5px] font-medium text-[#52525B]">
+                          {field.label}
+                        </label>
+                        <input
+                          value={extraVals[field.key] ?? ""}
+                          onChange={(e) => setExtraVals((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                          placeholder={field.placeholder}
+                          required={field.required}
+                          className="w-full rounded-xl border border-[#E5E5EA] bg-white px-3.5 py-2 text-[13.5px] text-[#111111] focus:border-[#111111] focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      value={tokenVal}
+                      onChange={(e) => setTokenVal(e.target.value)}
+                      placeholder={connector.inputPlaceholder || "Enter credential..."}
+                      className="w-full rounded-xl border border-[#E5E5EA] bg-white py-2.5 pl-3.5 pr-10 font-mono text-[13.5px] text-[#111111] focus:border-[#111111] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret((v) => !v)}
+                      aria-label={showSecret ? "Hide credential" : "Show credential"}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#52525B] hover:text-[#111111]"
+                    >
+                      {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={!canSave || busy}
+                    className="rounded-xl bg-[#111111] px-4 py-2.5 text-[13.5px] font-medium text-white hover:bg-neutral-800 disabled:opacity-45"
+                  >
+                    Save Configuration
+                  </button>
+                </div>
+                {connector.envVars.length > 0 && (
+                  <p className="text-[12.5px] text-[#52525B]">
+                    Backend `.env` keys: {connector.envVars.join(", ")}
+                  </p>
+                )}
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* 2. Capabilities Section */}
+        <section className="space-y-3">
+          <h2 className="text-[16px] font-semibold text-[#111111]">Using {connector.name}, DejaVu can:</h2>
+          <ul className="space-y-2.5">
+            {connector.capabilities.map((cap, idx) => (
+              <li key={idx} className="flex items-start gap-2.5 text-[15px] leading-[1.6] text-[#1C1C1E]">
+                <Check className="mt-1 h-4 w-4 shrink-0 text-[#111111]" />
+                <span>{cap}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        {/* 3. Apps List (Multi-App Suites like Google Workspace) */}
+        {connector.subApps && connector.subApps.length > 0 && (
+          <section className="space-y-4">
+            <h2 className="text-[15px] font-semibold text-[#52525B]">Apps</h2>
+            <div className="space-y-4">
+              {connector.subApps.map((app) => {
+                const toggleId = app.toggleProviderId;
+                const enabled = isAppEnabled(toggleId);
+                return (
+                  <div key={app.id} className="flex items-center justify-between gap-4 py-1">
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <div className="grid h-10 w-10 shrink-0 place-items-center">
+                        <BrandLogo provider={app.iconKey} size={32} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[15.5px] font-semibold text-[#111111]">{app.name}</div>
+                        <p className="truncate text-[13.5px] leading-[1.45] text-[#52525B]">{app.description}</p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={`Toggle ${app.name}`}
+                      disabled={busy}
+                      onClick={() => onToggleSubApp(toggleId, app.name)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
+                        enabled ? "bg-[#111111]" : "bg-slate-200"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition duration-200 ${
+                          enabled ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* 4. Information Table */}
+        <section>
+          <h2 className="mb-3 text-[15px] font-semibold text-[#52525B]">Information</h2>
+          <dl className="divide-y divide-[#E5E5EA] border-t border-[#E5E5EA]">
+            <div className="flex justify-between py-3 text-[14px]">
+              <dt className="text-[#52525B]">Categories</dt>
+              <dd className="font-medium text-[#111111]">{connector.category}</dd>
+            </div>
+            <div className="flex justify-between py-3 text-[14px]">
+              <dt className="text-[#52525B]">Sign in</dt>
+              <dd className="font-medium text-[#111111]">{connector.signInLabel}</dd>
+            </div>
+            {installed && accountEmail && (
+              <div className="flex justify-between py-3 text-[14px]">
+                <dt className="text-[#52525B]">Connected account</dt>
+                <dd className="font-medium text-[#111111]">{accountEmail}</dd>
+              </div>
+            )}
+            {installed && connector.mode === "live_oauth" && (
+              <div className="flex items-center justify-between gap-4 py-3 text-[14px]">
+                <dt className="text-[#52525B]">Sync status</dt>
+                <dd className="flex items-center gap-2.5 text-right font-medium tabular-nums text-[#111111]">
+                  <span>
+                    {typeof syncCount === "number" ? `${syncCount} items synced` : "Connected"}
+                    {lastSyncedAt ? ` · Last synced ${fmtTime(lastSyncedAt)}` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={onSyncNow}
+                    className="text-[13.5px] font-medium text-[#52525B] underline underline-offset-2 hover:text-[#111111] disabled:opacity-50"
+                  >
+                    {isSyncing ? "Syncing…" : "Sync now"}
+                  </button>
+                </dd>
+              </div>
+            )}
+          </dl>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function CustomConnectorModal({
+  onClose,
+  onAdd,
+}: {
+  onClose: () => void;
+  onAdd: (item: { id: string; name: string; description: string; baseUrl: string; apiToken: string }) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiToken, setApiToken] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setErr("");
+    if (!name.trim() || !baseUrl.trim() || submitting) return;
+    setSubmitting(true);
     try {
-      if (token.trim()) {
-        await connectBackendWithKey(connector.id, token.trim());
-      }
-      await api("/api/connectors/connect", {
-        teamId,
-        provider: connector.id,
-        key: token.trim(),
-        settings,
-      }).catch(() => {});
-      await onSaved();
-    } catch (e2) {
-      setErr((e2 as Error).message);
+      await onAdd({
+        id: `custom_${Date.now()}`,
+        name: name.trim(),
+        description: description.trim() || "Custom MCP server or read-only API connector.",
+        baseUrl: baseUrl.trim(),
+        apiToken: apiToken.trim(),
+      });
     } finally {
-      setBusy(false);
+      setSubmitting(false);
     }
   }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white shadow-xl"
+        className="w-full max-w-md rounded-2xl border border-[#E5E5EA] bg-white p-6 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-zinc-100 p-5">
-          <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-xl border border-zinc-200 bg-zinc-50">
-              <BrandLogo provider={connector.id} size={26} />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-zinc-950">Connect {connector.name}</h2>
-              <p className="text-xs text-zinc-500">{connector.subtitle}</p>
-            </div>
-          </div>
+        <div className="flex items-center justify-between">
+          <h2 className="text-[17px] font-semibold text-[#111111]">Add Custom Connector</h2>
           <button
             type="button"
-            aria-label="Close"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+            aria-label="Close"
+            className="rounded-full p-1.5 text-[#52525B] hover:bg-zinc-100 hover:text-[#111111]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+        <p className="mt-1 text-[13.5px] leading-[1.45] text-[#52525B]">
+          Register a custom MCP server URL or read-only API integration.
+        </p>
 
-        <div className="space-y-4 p-5">
-          {connector.authMode === "github" && !connected && (
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={onOAuth}
-                className="btn-primary h-10 w-full justify-center text-sm"
-              >
-                Continue with GitHub
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowTokenForm((v) => !v)}
-                className="w-full text-center text-xs font-medium text-zinc-500 hover:text-zinc-800"
-              >
-                {showTokenForm ? "Hide token input" : "Use a personal access token"}
-              </button>
-            </div>
-          )}
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+          <div>
+            <label className="mb-1.5 block text-[13.5px] font-semibold text-[#111111]">Name</label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Internal Docs MCP"
+              className="w-full rounded-xl border border-[#E5E5EA] px-3.5 py-2.5 text-[14.5px] focus:border-[#111111] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[13.5px] font-semibold text-[#111111]">Description</label>
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Engineering handbooks and RFC index"
+              className="w-full rounded-xl border border-[#E5E5EA] px-3.5 py-2.5 text-[14.5px] focus:border-[#111111] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[13.5px] font-semibold text-[#111111]">Endpoint URL</label>
+            <input
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://mcp.company.internal/sse"
+              className="w-full rounded-xl border border-[#E5E5EA] px-3.5 py-2.5 font-mono text-[13.5px] focus:border-[#111111] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[13.5px] font-semibold text-[#111111]">API Token (optional)</label>
+            <input
+              type="password"
+              value={apiToken}
+              onChange={(e) => setApiToken(e.target.value)}
+              placeholder="Optional Bearer token"
+              className="w-full rounded-xl border border-[#E5E5EA] px-3.5 py-2.5 font-mono text-[13.5px] focus:border-[#111111] focus:outline-none"
+            />
+          </div>
 
-          {showTokenForm && (
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              <div>
-                <label className="label">{connector.tokenLabel || "API Key / Access Token"}</label>
-                <div className="relative">
-                  <input
-                    type={show ? "text" : "password"}
-                    value={token}
-                    onChange={(e) => {
-                      setToken(e.target.value);
-                      setErr("");
-                    }}
-                    placeholder={connected && maskedKey ? maskedKey : connector.tokenPlaceholder}
-                    className="input pr-10 font-mono text-sm"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShow((v) => !v)}
-                    aria-label={show ? "Hide token" : "Show token"}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
-                  >
-                    {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              {(connector.extraFields ?? []).map((f) => (
-                <div key={f.key}>
-                  <label className="label">{f.label}</label>
-                  <input
-                    value={settings[f.key] ?? ""}
-                    onChange={(e) => setSettings({ ...settings, [f.key]: e.target.value })}
-                    placeholder={f.placeholder}
-                    className="input text-sm"
-                    autoComplete="off"
-                  />
-                </div>
-              ))}
-
-              {err && (
-                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  {err}
-                </p>
-              )}
-
-              <div className="flex items-center justify-between gap-2 pt-2">
-                {connected ? (
-                  <button
-                    type="button"
-                    onClick={onDisconnect}
-                    disabled={busy}
-                    className="text-xs font-medium text-rose-600 hover:text-rose-700"
-                  >
-                    Disconnect
-                  </button>
-                ) : (
-                  <button type="button" onClick={onClose} className="btn-ghost h-9 px-3 text-xs">
-                    Cancel
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  disabled={busy || (!token.trim() && !connected)}
-                  className="btn-primary h-9 px-4 text-xs"
-                >
-                  {busy ? "Saving…" : "Save & Connect"}
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-full border border-[#E5E5EA] px-4 py-2 text-[13.5px] font-medium text-[#52525B] hover:text-[#111111]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!name.trim() || !baseUrl.trim() || submitting}
+              className="rounded-full bg-[#111111] px-4 py-2 text-[13.5px] font-medium text-white hover:bg-neutral-800 disabled:opacity-45"
+            >
+              {submitting ? "Adding…" : "Add Connector"}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

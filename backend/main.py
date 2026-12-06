@@ -1,7 +1,26 @@
 """FastAPI application entrypoint for DejaVu — AI Organizational Memory System."""
 
+from pathlib import Path as _Path
+import sys as _sys
+import types as _types
+
+# Ensure `from backend.*` imports work both from repo root (`uvicorn backend.main:app`)
+# and when Vercel Services sets `"root": "backend/"`, `"entrypoint": "main:app"`.
+_THIS_DIR = _Path(__file__).resolve().parent
+if str(_THIS_DIR.parent) not in _sys.path:
+    _sys.path.insert(0, str(_THIS_DIR.parent))
+if "backend" not in _sys.modules:
+    try:
+        import backend as _bk  # noqa: F401
+    except ModuleNotFoundError:
+        _pkg = _types.ModuleType("backend")
+        _pkg.__path__ = [str(_THIS_DIR)]
+        _pkg.__file__ = str(_THIS_DIR / "__init__.py")
+        _sys.modules["backend"] = _pkg
+
 import asyncio
 from contextlib import asynccontextmanager
+import os
 import re
 from typing import Any, Optional
 import uuid
@@ -45,11 +64,15 @@ from backend.services.api_key_integrations import sync_all_connected_providers
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Warm persisted integrations and run a non-blocking 5-minute auto-sync loop."""
+    """Warm persisted integrations; run background sync loop locally (disabled on Vercel serverless)."""
     try:
         load_all_integration_states()
     except Exception:
         pass
+
+    if os.environ.get("VERCEL"):
+        yield
+        return
 
     async def _auto_sync_loop() -> None:
         try:
@@ -71,7 +94,22 @@ async def lifespan(_app: FastAPI):
             pass
 
 
-app = FastAPI(
+class _StripSvcPrefixFastAPI(FastAPI):
+    """FastAPI ASGI wrapper stripping leading `/svc/api` forwarded by Vercel Services."""
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") in {"http", "websocket"}:
+            path = scope.get("path") or ""
+            if path == "/svc/api" or path.startswith("/svc/api/"):
+                scope = dict(scope)
+                scope["path"] = path[len("/svc/api") :] or "/"
+                raw_path = scope.get("raw_path")
+                if isinstance(raw_path, (bytes, bytearray)) and raw_path.startswith(b"/svc/api"):
+                    scope["raw_path"] = raw_path[len(b"/svc/api") :] or b"/"
+        await super().__call__(scope, receive, send)
+
+
+app = _StripSvcPrefixFastAPI(
     title="DejaVu API",
     description="Team CodeBlooded | TRIVORA 2026 — Project Echo",
     version="0.3.0",
@@ -81,6 +119,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().ALLOWED_ORIGINS,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -118,7 +157,7 @@ def health_check() -> dict[str, Any]:
     current = get_settings()
     return {
         "status": "ok",
-        "service": "dejavu-api",
+        "service": "dejavu-backend",
         "model": current.GEMINI_MODEL,
         "embed_model": current.GEMINI_EMBED_MODEL,
         "supabase_configured": current.supabase_configured,
@@ -298,6 +337,9 @@ def chat_endpoint(
             )
             return res
 
+        raw_history = payload.get("history")
+        client_history = raw_history if isinstance(raw_history, list) else None
+
         res = answer_question(
             question=q,
             session_id=session_id,
@@ -305,6 +347,8 @@ def chat_endpoint(
             workspace_id=ctx.workspace_id,
             include_legacy_public=ctx.include_legacy_public,
             source_provider=payload.get("source_provider"),
+            client_history=client_history,
+            team_id=team_id,
         )
         res.session_id = session_id
 

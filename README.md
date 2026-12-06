@@ -1,6 +1,19 @@
 # DejaVu — AI Organizational Memory Platform
 
-**DejaVu** is an AI-driven organizational memory platform that unifies team chats, emails, documents, calendar events, and code repositories into a single searchable, conflict-aware workspace.
+**DejaVu** is an AI organizational memory platform that unifies team chats, emails, spreadsheets, documents, calendar schedules, and code repositories into a single searchable, conflict-aware workspace—grounded in verifiable citations and deterministic counts.
+
+---
+
+## Core Capabilities
+
+- **Memory Map & Visual Replay**: Full-viewport widescreen radial topic cluster graph (`0.6x`–`2.5x` pan/zoom, live topic search highlighting, role filters `All / Client / Dev / Other`) paired with a floating **Replay** dock (`1x / 2x / 4x`, histogram scrubber, and clickable **Decision** / **Conflict** milestone pins).
+- **Grounded Conversational Ask DejaVu**: Multi-turn AI copilot with persistent **Recent Chats**, clean Gemini-style responses, inline `[1]` / `[2]` source chips linking directly to original threads/files/PRs, and contextual follow-up suggestions.
+- **Live Multi-Connector Router (`backend/connector_router.py`)**:
+  - **Google Workspace** (OAuth 2.0 + individual ON/OFF toggles for **Gmail**, **Google Calendar**, **Google Drive**, **Google Docs**, **Google Sheets**, and **Google Slides**).
+  - **GitHub** (OAuth 2.0 or PAT with live paginated repo counts, commits, issues, and PRs).
+  - **Catalog & Custom Connectors**: Persistent credential storage and live read-only adapters for **Slack**, **Notion**, **Linear**, **Jira**, **Figma**, **Canva**, **Microsoft Teams**, **Dropbox**, **Supabase**, **Firebase**, **Zoho CRM**, **Zoho Desk**, and custom MCP/API endpoints.
+- **Decisions & DejaVu Alerts**: Automatic extraction of organizational decisions alongside cross-source **Conflict** detection (*Earlier Decision vs. Newer Decision*) and **Repeated Discussion** alerts with one-click resolution.
+- **Multi-Format Ingest**: Drag-and-drop **WhatsApp chat exports** (`.txt`, `.md`), documents (`.pdf`, `.docx`, `.txt`, `.md`), or raw pasted notes with deduplication and role tagging.
 
 ---
 
@@ -8,114 +21,113 @@
 
 ```mermaid
 flowchart LR
-    subgraph Sources["Sources & Ingestion"]
-        GW["Google Workspace OAuth (Gmail, Drive, Calendar)"]
-        GH["GitHub OAuth (Repos, Issues, PRs)"]
-        ST["Slack & Microsoft Teams (Optional)"]
-        MAN["Manual Ingest (WhatsApp .txt, PDF, DOCX, Transcripts)"]
+    subgraph Sources["Connected Sources & Ingest"]
+        GW["Google Workspace OAuth (Gmail, Calendar, Drive, Docs, Sheets, Slides)"]
+        GH["GitHub OAuth / PAT"]
+        TOOLS["Slack, Notion, Linear, Jira, Figma, Teams, Supabase & Custom"]
+        INGEST["Multi-Format Ingest (WhatsApp .txt/.md, PDF, DOCX, Markdown)"]
     end
 
-    subgraph Backend["FastAPI Backend (backend/)"]
-        SYNC["5-Min Lifespan Auto-Sync Worker"]
-        PARSE["pypdf & python-docx Parsers + nlp_processor.py"]
-        API["FastAPI REST API & BackgroundTasks"]
+    subgraph Vercel["Single Vercel Project (`vercel.json` Services)"]
+        WEB["Next.js Web App (`web/`) — `/`"]
+        API["FastAPI Backend (`backend/main.py`) — `/svc/api/*`"]
     end
 
-    subgraph Storage["Hybrid Storage (Supabase)"]
-        PG["PostgreSQL (Teams, Messages, Topics, Alerts, Chat History)"]
-        VEC["pgvector Dense Embeddings (gemini-embedding-2)"]
+    subgraph Engine["Grounded AI & Deterministic Engine"]
+        ROUTER["Live Connector Query Router (`connector_router.py`)"]
+        PARSE["pypdf, python-docx, openpyxl & nlp_processor.py"]
+        PY["Deterministic Python Counting (Sheets, GitHub Repos, Calendar)"]
+        HYB["Hybrid Retrieval (BM25 + pgvector Cosine)"]
+        RAG["gemini-3.5-flash-lite (`temperature=0.0`)"]
     end
 
-    subgraph Engine["AI & Retrieval Engine"]
-        HYB["Hybrid Search (BM25 Lexical + pgvector Cosine)"]
-        DET["Proactive Conflict & Repeat Detector"]
-        RAG["gemini-3.5-flash-lite (temperature=0.0 Grounded RAG)"]
+    subgraph Storage["Supabase & State Store"]
+        PG["PostgreSQL (Teams, Messages, Topics, Decisions, Alerts, Chat Sessions)"]
+        VEC["pgvector Dense Embeddings (`gemini-embedding-2`)"]
+        STATE["Connector Credentials & Toggles (`app_integrations` / `app_state` / JSON)"]
     end
 
-    subgraph Frontend["Next.js Frontend (web/)"]
-        MAP["Memory Map + Replay"]
-        ASK["Ask DejaVu (Multi-Session Chat)"]
-        HUB["Knowledge Hub (Entity Filters)"]
-        ALERTS["Decisions, Alerts, Ingest & Connectors"]
-    end
-
-    GW --> SYNC
-    GH --> SYNC
-    ST --> API
-    MAN --> PARSE
-    SYNC --> PARSE
-    PARSE --> API
-    API --> PG
-    API --> VEC
-    PG --> HYB
-    VEC --> HYB
-    API --> DET
-    DET --> PG
-    HYB --> RAG
-    RAG --> ASK
-    API <--> Frontend
-    PG <--> Frontend
+    WEB <-->|"Same-origin /svc/api & BACKEND_URL binding"| API
+    GW & GH & TOOLS --> ROUTER
+    GW & GH --> API
+    INGEST --> PARSE --> API
+    ROUTER <--> STATE
+    ROUTER --> PY --> RAG
+    API --> PG & VEC
+    PG & VEC --> HYB --> RAG
+    RAG --> WEB
 ```
 
 ---
 
-## Hybrid NLP & AI Architecture
+## AI Implementation
 
-1. **Multi-Format Ingestion & Preprocessing (`backend/ingest.py`, `backend/nlp_processor.py`)**
-   - Uploaded PDFs (`pypdf.PdfReader`), Word documents (`python-docx`), meeting transcripts, Markdown/text notes, WhatsApp exports, emails, and GitHub discussions are cleaned (`clean_email_text` / HTML & boilerplate stripping), segmented into overlapping chunks (`900` chars, `150` overlap), and tagged with source metadata (`sender`, `timestamp`, `source_type`, `source_provider`).
-
-2. **Structured Entity & Memory Card Extraction (`backend/ingest.py`)**
-   - `gemini-3.5-flash-lite` extracts structured organizational records (`Decision`, `Problem`, `Solution`, `Action Item`) alongside `people`, `project`, `card_date`, and verbatim `source_quote` verification, with regex/NER fallback enrichment from `extract_entities()` so raw chatter becomes filterable institutional memory in the **Knowledge Hub** and **Memory Map**.
-
-3. **Hybrid Retrieval (`BM25` + `pgvector`) (`backend/nlp_processor.py`, `backend/qa.py`)**
-   - DejaVu combines **lexical BM25 scoring** (`bm25_score_corpus`, `k1=1.5`, `b=0.75`)—which excels at exact identifiers, error codes, repository names, and people—with **dense semantic vector search** (`gemini-embedding-2` + Supabase `pgvector` cosine similarity RPCs `match_chunks` and `match_memory_cards`), merging both ranked candidate sets before answer synthesis.
-
-4. **Zero-Guessing Grounded RAG (`temperature=0.0`) (`backend/main.py`, `backend/qa.py`)**
-   - A lightweight intent router (`_match_small_talk_reply`) handles casual greetings (`hi`, `thanks`, `who are you`) cleanly with `evidence_status="chat"`, while routing all factual queries to strict RAG.
-   - Factual answers are synthesized by `gemini-3.5-flash-lite` at `temperature=0.0` strictly from retrieved team context with inline citations (`[Subject — Sender, Date]`). If supporting evidence is absent, DejaVu returns an explicit `insufficient` refusal rather than hallucinating.
-
-5. **Proactive Intelligence — Repeat & Conflict Detection (`backend/ingest.py`, `backend/alerts_store.py`)**
-   - **Repeat / Echo Alerts:** Newly ingested records are checked against existing chunks (`>= 0.82` cosine similarity via `match_chunks` or `>= 0.45` BM25 token Jaccard overlap) to surface repeated discussions with links back to the original author, source, and date.
-   - **Cross-Source Conflict Detection:** New `Decision` and `Solution` cards are compared against semantically similar existing decisions (`>= 0.72` similarity) via a `temperature=0.0` verification pass to flag `contradicts` or `supersedes` conflicts inside **DejaVu Alerts** and **Decisions**, complete with one-click resolution.
+1. **Hybrid Retrieval (`BM25` + `pgvector`)**: Combines lexical BM25 keyword ranking (`backend/nlp_processor.py`) with dense semantic cosine similarity (`gemini-embedding-2` + Supabase `pgvector`) across document chunks and extracted Memory Cards.
+2. **Strict Grounded Synthesis (`temperature=0.0`)**: Responses are generated by `gemini-3.5-flash-lite` strictly from retrieved evidence or live read-only connector payloads with clickable source citations and honest `insufficient` / disconnected / toggle-off messages when data isn't connected.
+3. **Deterministic Python Counting**: Spreadsheet queries (`openpyxl` multi-tab Excel/Google Sheets parser), GitHub repository/visibility totals, and Google Calendar event counts/IST (`Asia/Kolkata`) formatting are computed deterministically in Python before answer synthesis so numbers are never guessed by an LLM.
 
 ---
 
-## Key Features
+## Repository Structure
 
-- **Interactive Memory Map**: Full-viewport widescreen radial topic graph with pan/zoom (`0.6x`–`2.5x`), real-time topic search highlighting, role filters (`All`, `Client`, `Dev`, `Other`), decision badges, and a **Replay** timeline slider.
-- **Ask DejaVu**: Multi-turn AI copilot with persistent **Recent Chats** history (`backend/chat_store.py`), `+ New Chat`, structured search filters (`from:`, `tag:`, `source:`, `after:`, `before:`, `"exact phrase"`), and Markdown export on grounded answers.
-- **Knowledge Hub**: Workspace overview metrics (`Documents`, `Memory Cards`, `Active Conflicts`) with structured entity filters by **Type** (`Decisions`, `Problems`, `Solutions`, `Action Items`), **Person**, **Project**, **Source**, and keyword.
-- **DejaVu Alerts & Decisions**: Side-by-side *Earlier Decision vs. Newer Decision* conflict cards, semantic repeat alerts, and one-click conflict resolution.
-- **Team Chat & Multi-Format Ingest**: Real-time team timeline plus `.pdf`, `.docx`, `.txt`, `.md` transcript/report uploads and WhatsApp `.txt` chat imports.
-- **Auto-Syncing Connectors**: Unified **Google Workspace** OAuth 2.0 (Gmail, Google Drive, Google Calendar with per-app ON/OFF toggles), **GitHub** OAuth 2.0, **Slack**, and **Microsoft Teams**, powered by a 5-minute FastAPI `lifespan` background sync loop.
+```text
+dejavu-unified/
+├── vercel.json                      # Single-project Vercel Services config (web/ + backend/ on /svc/api)
+├── backend/
+│   ├── main.py                      # FastAPI app, /svc/api ASGI prefix middleware, CORS & health
+│   ├── connector_router.py          # Unified Live Connector Query Router + meta-awareness
+│   ├── qa.py                        # Grounded RAG & multi-turn QA engine
+│   ├── ingest.py                    # Multi-format parser, chunker, card & conflict extractor
+│   ├── integration_store.py         # Serverless-safe Supabase + /tmp/JSON credential persistence
+│   ├── integrations/                # OAuth & REST connectors (Google, GitHub, Slack, Teams)
+│   ├── routes/                      # FastAPI route modules (integrations, sync, auth, notifications)
+│   ├── security/                    # Session signing & Fernet token encryption
+│   ├── services/                    # Connector management, Gmail/Drive live search, normalization
+│   └── requirements.txt             # Lean Python dependency manifest
+├── web/
+│   ├── src/
+│   │   ├── app/                     # Next.js App Router pages (/, /login, /teams, /t/[id], /api/*)
+│   │   ├── components/              # UI modules (MemoryMap, TeamChat, AskEcho, KnowledgeHub, Decisions, Alerts, Sources, Connectors, History)
+│   │   └── lib/                     # Connector catalog, same-origin backend client, Supabase, parsers & rules
+│   ├── sample-data/                 # Deterministic judge/evaluator demo files
+│   ├── .env.local.example           # Frontend env template
+│   └── package.json                 # Next.js dependencies
+├── migrations/                      # SQL schema migrations for Supabase
+├── schema.sql                       # Base PostgreSQL + pgvector database schema
+├── run_dejavu.bat                   # One-click Windows local launcher (FastAPI + Next.js)
+├── .env.example                     # Backend env template
+├── DEMO_WALKTHROUGH.md              # Step-by-step reproducible evaluation guide
+└── DEPLOY.md                        # Single-project Vercel Services deployment guide
+```
 
 ---
 
-## Quick Start / Local Setup
+## Local Setup & Quick Launch
 
-### 1. Environment Templates
-1. Copy `.env.example` to `.env` in the repository root and fill in your **Gemini**, **Supabase**, **Google OAuth**, and **GitHub OAuth** credentials:
+1. **Configure Environment Files:**
    ```powershell
    copy .env.example .env
-   ```
-2. Copy `web/.env.local.example` to `web/.env.local` and configure your Supabase and FastAPI backend URL:
-   ```powershell
    copy web\.env.local.example web\.env.local
    ```
+   Fill in your **Gemini**, **Supabase**, and optional **Google / GitHub OAuth** keys.
 
-### 2. Install Dependencies (First Time)
-- **Backend** (or run `setup.bat`):
-  ```powershell
-  python -m venv .venv
-  .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-  ```
-- **Frontend**:
-  ```powershell
-  cd web
-  npm install
-  ```
+2. **Install Dependencies (First Time):**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+   cd web && npm install && cd ..
+   ```
 
-### 3. Run the Full Stack
-Double-click **`run_dejavu.bat`** (or run it from terminal):
-- **FastAPI Backend & API Docs**: `http://127.0.0.1:8000/docs`
-- **Next.js Web UI**: `http://localhost:3000`
+3. **Run Locally (`run_dejavu.bat`):**
+   Double-click `run_dejavu.bat` (or start `uvicorn backend.main:app --reload --port 8000` and `cd web && npm run dev`):
+   - **Web UI:** `http://localhost:3000`
+   - **Backend API Docs:** `http://127.0.0.1:8000/docs`
+   - **Health Check:** `http://127.0.0.1:8000/health`
+
+---
+
+## Evaluation & Deployment Guides
+
+- **Reproducible Demo (No Personal OAuth Needed):** Follow **[`./DEMO_WALKTHROUGH.md`](./DEMO_WALKTHROUGH.md)** using the bundled `web/sample-data/` files.
+- **Single-Project Vercel Deployment (`vercel.json` Services):** Follow **[`./DEPLOY.md`](./DEPLOY.md)** for one-click single-domain deployment instructions.
+- **Data & OAuth Privacy Disclosures:** See **[`./DISCLOSURES.md`](./DISCLOSURES.md)**.

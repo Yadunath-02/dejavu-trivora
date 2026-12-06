@@ -70,40 +70,40 @@ export default function Alerts({
         title="DejaVu Alerts"
         actions={
           <div className="flex items-center gap-2.5">
-            <div className="flex rounded-lg border border-zinc-200 bg-zinc-100 p-1 text-xs font-semibold">
+            <div className="flex rounded-xl border border-[#E5E5EA] bg-[#FAFAFA] p-1 text-[13.5px] font-semibold">
               <button
                 type="button"
                 onClick={() => setTab("conflicts")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition ${
-                  tab === "conflicts" ? "bg-white text-zinc-950 shadow-xs" : "text-slate-600 hover:text-zinc-950"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition ${
+                  tab === "conflicts" ? "bg-white text-[#111111] shadow-xs" : "text-[#52525B] hover:text-[#111111]"
                 }`}
               >
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                <span>Conflicts ({openConflicts})</span>
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                <span className="tabular-nums">Conflicts ({openConflicts})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTab("repeats")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition ${
-                  tab === "repeats" ? "bg-white text-zinc-950 shadow-xs" : "text-slate-600 hover:text-zinc-950"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition ${
+                  tab === "repeats" ? "bg-white text-[#111111] shadow-xs" : "text-[#52525B] hover:text-[#111111]"
                 }`}
               >
-                <Repeat className="h-3.5 w-3.5 text-indigo-600" />
-                <span>Repeated Discussions ({totalRepeats})</span>
+                <Repeat className="h-4 w-4 text-indigo-600" />
+                <span className="tabular-nums">Repeated Discussions ({totalRepeats})</span>
               </button>
             </div>
-            <button onClick={loadAlerts} className="btn-ghost btn-sm" disabled={loading}>
+            <button onClick={loadAlerts} className="btn-ghost btn-sm" disabled={loading} aria-label="Refresh alerts">
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             </button>
           </div>
         }
       />
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      <div className="min-h-0 w-full flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-6xl">
           {tab === "conflicts" ? (
             conflicts.length === 0 ? (
-              <div className="card p-10 text-center text-[15px] text-slate-600">
+              <div className="card p-10 text-center text-[15px] leading-[1.6] text-[#52525B]">
                 No cross-source conflicts detected yet. Upload a document or sync apps to check for contradicting or superseded decisions.
               </div>
             ) : (
@@ -113,7 +113,7 @@ export default function Alerts({
                   return (
                     <article
                       key={c.id}
-                      className={`card p-5 ${isResolved ? "border-zinc-200 bg-zinc-50/60" : "border-amber-200 bg-white"}`}
+                      className={`card p-5 ${isResolved ? "border-[#E5E5EA] bg-[#FAFAFA]" : "border-amber-200 bg-white"}`}
                     >
                       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -127,7 +127,7 @@ export default function Alerts({
                             {isResolved ? "Resolved" : c.relation_type}
                           </span>
                           {c.similarity ? (
-                            <span className="text-xs font-medium text-slate-600">
+                            <span className="text-[13px] font-medium tabular-nums text-[#52525B]">
                               {Math.round(c.similarity * 100)}% topic overlap
                             </span>
                           ) : null}
@@ -146,30 +146,30 @@ export default function Alerts({
                       </div>
 
                       <div className="grid gap-4 md:grid-cols-2">
-                        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4">
+                        <div className="rounded-2xl border border-[#E5E5EA] bg-[#FAFAFA] p-4">
                           <div className="mb-2 flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">Earlier Decision</span>
+                            <span className="text-[12.5px] font-semibold uppercase tracking-wider text-[#52525B]">Earlier Decision</span>
                             <SourceBadge kind={c.older_source || "manual"} size="sm" />
                           </div>
-                          {c.older_title && <div className="mb-1 text-sm font-semibold text-zinc-950">{c.older_title}</div>}
-                          <p className="text-[14.5px] leading-relaxed text-slate-700">{c.older_claim}</p>
-                          {c.older_date && <div className="mt-2 text-xs text-slate-600">{c.older_date}</div>}
+                          {c.older_title && <div className="mb-1 text-[15.5px] font-semibold text-[#111111]">{c.older_title}</div>}
+                          <p className="text-[15px] leading-[1.6] text-[#1C1C1E]">{c.older_claim}</p>
+                          {c.older_date && <div className="mt-2 text-[13px] font-medium text-[#52525B]">{c.older_date}</div>}
                         </div>
 
-                        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
                           <div className="mb-2 flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold uppercase tracking-wider text-amber-900">Newer Decision</span>
+                            <span className="text-[12.5px] font-semibold uppercase tracking-wider text-amber-900">Newer Decision</span>
                             <SourceBadge kind={c.newer_source || "manual"} size="sm" />
                           </div>
-                          {c.newer_title && <div className="mb-1 text-sm font-semibold text-zinc-950">{c.newer_title}</div>}
-                          <p className="text-[14.5px] leading-relaxed text-zinc-900">{c.newer_claim}</p>
-                          {c.newer_date && <div className="mt-2 text-xs text-slate-600">{c.newer_date}</div>}
+                          {c.newer_title && <div className="mb-1 text-[15.5px] font-semibold text-[#111111]">{c.newer_title}</div>}
+                          <p className="text-[15px] leading-[1.6] text-[#111111]">{c.newer_claim}</p>
+                          {c.newer_date && <div className="mt-2 text-[13px] font-medium text-[#52525B]">{c.newer_date}</div>}
                         </div>
                       </div>
 
                       {c.explanation && (
-                        <p className="mt-3 text-sm leading-relaxed text-slate-700">
-                          <span className="font-semibold text-zinc-900">Analysis:</span> {c.explanation}
+                        <p className="mt-3 text-[14px] leading-[1.6] text-[#1C1C1E]">
+                          <span className="font-semibold text-[#111111]">Analysis:</span> {c.explanation}
                         </p>
                       )}
                     </article>
@@ -181,22 +181,22 @@ export default function Alerts({
             <ul className="grid gap-5 xl:grid-cols-2">
               {repeats.map((r) => (
                 <li key={r.id} className="card p-5 text-[15px]">
-                  <div className="mb-2.5 flex items-center justify-between gap-2 text-xs text-slate-600">
+                  <div className="mb-2.5 flex items-center justify-between gap-2 text-[13px] text-[#52525B]">
                     <span className="chip border-indigo-200 bg-indigo-50 text-indigo-800">
                       {Math.round((r.similarity || 0.85) * 100)}% semantic match
                     </span>
                     <SourceBadge kind={r.new_source || "manual"} size="sm" />
                   </div>
-                  <p className="font-semibold text-zinc-950">{r.new_title}</p>
-                  <p className="mt-1 mb-3 text-sm leading-relaxed text-slate-700">&ldquo;{r.new_excerpt}&rdquo;</p>
-                  <div className="rounded-xl border-l-2 border-indigo-400 bg-bg p-3.5">
+                  <p className="text-[16px] font-semibold text-[#111111]">{r.new_title}</p>
+                  <p className="mt-1.5 mb-3 text-[15px] leading-[1.6] text-[#1C1C1E]">&ldquo;{r.new_excerpt}&rdquo;</p>
+                  <div className="rounded-xl border-l-2 border-indigo-400 bg-[#FAFAFA] p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-indigo-800">
+                      <p className="text-[13px] font-semibold text-indigo-800">
                         Already recorded in {r.original_title} {r.original_date ? `(${r.original_date})` : ""}
                       </p>
                       <SourceBadge kind={r.original_source || "manual"} size="sm" />
                     </div>
-                    <p className="mt-1.5 text-sm leading-relaxed text-slate-700">&ldquo;{r.original_excerpt}&rdquo;</p>
+                    <p className="mt-1.5 text-[14.5px] leading-[1.6] text-[#1C1C1E]">&ldquo;{r.original_excerpt}&rdquo;</p>
                   </div>
                 </li>
               ))}
@@ -207,32 +207,32 @@ export default function Alerts({
                 if (!n || !o) return null;
                 return (
                   <li key={a.id} className="card p-5 text-[15px]">
-                    <div className="mb-2.5 flex items-center gap-2 text-xs text-slate-600">
+                    <div className="mb-2.5 flex items-center gap-2 text-[13px] text-[#52525B]">
                       <span className="chip border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-900">
                         {Math.round(a.score * 100)}% overlap
                       </span>
                       <span>shared words: {a.shared_terms.join(", ")}</span>
                     </div>
                     <p>
-                      <b>{n.sender}</b>{" "}
-                      <span className="text-[13px] text-slate-600">
+                      <b className="text-[#111111]">{n.sender}</b>{" "}
+                      <span className="text-[13.5px] text-[#52525B]">
                         {fmtTime(n.sent_at)} · {src(n.source_id)}
                       </span>
                     </p>
-                    <p className="mb-3 leading-relaxed">&ldquo;{n.body}&rdquo;</p>
-                    <div className="rounded-lg border-l-2 border-amber-400 bg-bg p-3.5">
-                      <p className="text-[13px] font-medium text-amber-800">
+                    <p className="mb-3 leading-[1.6] text-[#1C1C1E]">&ldquo;{n.body}&rdquo;</p>
+                    <div className="rounded-xl border-l-2 border-amber-400 bg-[#FAFAFA] p-4">
+                      <p className="text-[13.5px] font-semibold text-amber-800">
                         Already discussed on {fmtTime(o.sent_at)} by {o.sender}
                       </p>
-                      <p className="mt-1 leading-relaxed">&ldquo;{o.body}&rdquo;</p>
-                      <p className="mt-1.5 text-xs text-slate-600">from {src(o.source_id)}</p>
+                      <p className="mt-1 leading-[1.6] text-[#1C1C1E]">&ldquo;{o.body}&rdquo;</p>
+                      <p className="mt-1.5 text-[13px] text-[#52525B]">from {src(o.source_id)}</p>
                     </div>
                   </li>
                 );
               })}
 
               {totalRepeats === 0 && (
-                <p className="text-[15px] text-slate-600">
+                <p className="text-[15px] text-[#52525B]">
                   No repeated discussions detected yet. Alerts appear when new imports or chats repeat earlier decisions.
                 </p>
               )}

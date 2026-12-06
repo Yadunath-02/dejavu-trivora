@@ -229,6 +229,7 @@ class GoogleDriveConnector(BaseConnector):
             raise ConnectorError("Google Drive token missing.", status_code=401, code="token_missing")
 
         bounded_limit = min(max(int(sync_config.get("limit") or limit), 1), 30)
+        excluded_mimes = {str(m) for m in (sync_config.get("excluded_mimes") or []) if m}
         cursor_type = (sync_state or {}).get("cursor_type")
         cursor_value = (sync_state or {}).get("cursor_value")
         folder_id = str(sync_config.get("folder_id") or "").strip()
@@ -295,6 +296,8 @@ class GoogleDriveConnector(BaseConnector):
         for fmeta in files_to_process[:bounded_limit]:
             fid = str(fmeta.get("id") or "")
             name = str(fmeta.get("name") or "Untitled Drive Document")
+            if str(fmeta.get("mimeType") or "") in excluded_mimes:
+                continue
             text, source_type, skip_reason = self._download_file_text(access_token, fmeta)
             if skip_reason or not text:
                 if skip_reason == "permission_revoked_or_not_found" and fid:

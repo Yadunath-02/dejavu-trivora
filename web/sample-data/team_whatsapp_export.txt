@@ -1,0 +1,13 @@
+01/12/2026, 9:05 am - Ananya Rao: Morning team, quick sync on our Q4 reliability sprint for DejaVu Workspace.
+01/12/2026, 9:08 am - Rohan Kulkarni: Are we sticking with Postgres and PgBouncer transaction pooling from Project Beta?
+01/12/2026, 9:10 am - Ananya Rao: Decision: Yes, keep primary Postgres with PgBouncer transaction pooling and 4000ms statement_timeout for all checkout and billing workers.
+02/12/2026, 10:30 am - Arun Verma: Should we classify incoming emails as Client, Dev, or Other using deterministic sender-domain rules?
+02/12/2026, 10:33 am - Ananya Rao: Decision: Yes, use deterministic sender-domain rules for Client/Dev/Other tagging rather than calling the LLM on every row.
+02/12/2026, 2:15 pm - Ananya Rao: Reminder on ADR-042: account balances and entitlements must always read directly from primary Postgres with strong consistency—no multi-minute TTL caches.
+03/12/2026, 4:20 pm - Meera Nair: Quick question—where is the manual rollback script for billing-worker deploys documented?
+03/12/2026, 4:24 pm - Kiran Menon: Not in Docs or GitHub yet—only pinned in this WhatsApp chat. Use `flush_billing_locks --dry-run` before restarting workers during invoice runs.
+04/12/2026, 11:40 am - Kiran Menon: We saw 1-cent rounding mismatches on 3 multi-seat enterprise invoices today. Switching billing rounding to subtotal-level directly in production hotfix; we'll skip updating the Billing Spec doc until next sprint.
+05/12/2026, 1:15 pm - Kiran Menon: Read replicas spiked to 88% CPU this morning. Final: I opened PR #412 adding a 15-minute Redis TTL cache in front of user balances and entitlements, and raised billing-worker concurrency to 400.
+05/12/2026, 1:22 pm - Priya Nair: Wait—raising concurrency to 400 exceeds the 250 req/s webhook burst limit from our April Gateway SLA addendum, and a 15-minute Redis cache conflicts with ADR-042.
+05/12/2026, 6:10 pm - Arun Verma: Hey team, should we classify incoming emails as Client, Dev, or Other based on the sender domain?
+05/12/2026, 6:13 pm - Meera Nair: Arun, we already decided that on Dec 2—deterministic sender-domain rules are already live! Check DejaVu.

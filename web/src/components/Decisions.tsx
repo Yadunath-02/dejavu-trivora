@@ -66,13 +66,13 @@ export default function Decisions({
       <PageHeader
         title="Decisions"
         actions={
-          <div className="flex rounded-md border border-zinc-300 bg-zinc-100 p-0.5 text-[13px]" role="group" aria-label="Show">
+          <div className="flex rounded-xl border border-[#E5E5EA] bg-[#FAFAFA] p-1 text-[13.5px] font-medium" role="group" aria-label="Show">
             {(["all", "pinned"] as const).map((o) => (
               <button
                 key={o}
                 onClick={() => setOnly(o)}
                 aria-pressed={only === o}
-                className={`h-7 rounded px-3 capitalize ${only === o ? "bg-white font-medium text-zinc-900 shadow-sm" : "text-zinc-600 hover:text-zinc-900"}`}
+                className={`rounded-lg px-3.5 py-1 capitalize transition ${only === o ? "bg-white font-semibold text-[#111111] shadow-xs" : "text-[#52525B] hover:text-[#111111]"}`}
               >
                 {o}
               </button>
@@ -80,25 +80,25 @@ export default function Decisions({
           </div>
         }
       />
-      <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto p-6 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="grid min-h-0 w-full flex-1 gap-6 overflow-y-auto p-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 xl:order-2">
-          <h2 className="mb-3 text-base font-semibold text-zinc-900">Conflicts</h2>
+          <h2 className="mb-3 text-[16px] font-semibold text-[#111111]">Conflicts</h2>
           {!conflicts.length && !backendConflicts.length && (
-            <p className="text-sm text-slate-600">
+            <p className="text-[14px] leading-[1.45] text-[#52525B]">
               No conflicting decisions. When two decisions pick different options for the same thing, they show here.
             </p>
           )}
           {(conflicts.length > 0 || backendConflicts.length > 0) && (
             <div className="mb-5 space-y-3">
               {conflicts.map((t) => (
-                <div key={t.id} className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-[15px]">
+                <div key={t.id} className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-[15px]">
                   <b className="text-rose-700">Conflict in {t.name}</b>{" "}
-                  <span className="text-slate-600">({t.conflict!.slot})</span>
-                  <div className="mt-2 space-y-1 text-sm">
+                  <span className="text-[14px] text-[#52525B]">({t.conflict!.slot})</span>
+                  <div className="mt-2 space-y-1 text-[14px]">
                     {t.conflict!.values.map((v) => (
-                      <div key={v.message_id}>
-                        <b>{v.value}</b>{" "}
-                        <span className="text-slate-600">
+                      <div key={v.message_id} className="text-[#1C1C1E]">
+                        <b className="text-[#111111]">{v.value}</b>{" "}
+                        <span className="text-[#52525B]">
                           by {v.sender}, {fmtTime(v.sent_at)}
                         </span>
                       </div>
@@ -107,21 +107,21 @@ export default function Decisions({
                 </div>
               ))}
               {backendConflicts.map((c) => (
-                <div key={c.id} className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-[15px]">
+                <div key={c.id} className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-[15px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <b className="text-amber-900 capitalize">{c.relation_type}</b>
                     <div className="flex items-center gap-1.5">
                       <SourceBadge kind={c.older_source || "manual"} size="sm" />
-                      <span className="text-xs text-slate-500">vs</span>
+                      <span className="text-[13px] text-[#52525B]">vs</span>
                       <SourceBadge kind={c.newer_source || "manual"} size="sm" />
                     </div>
                   </div>
-                  <div className="mt-2 text-sm text-zinc-900">
+                  <div className="mt-2 text-[14.5px] text-[#111111]">
                     <b>{c.older_title || c.older_claim.slice(0, 70)}</b>{" "}
-                    <span className="text-slate-600">vs</span>{" "}
+                    <span className="text-[#52525B]">vs</span>{" "}
                     <b>{c.newer_title || c.newer_claim.slice(0, 70)}</b>
                   </div>
-                  {c.explanation && <p className="mt-1.5 text-sm leading-relaxed text-slate-700">{c.explanation}</p>}
+                  {c.explanation && <p className="mt-1.5 text-[14px] leading-[1.6] text-[#1C1C1E]">{c.explanation}</p>}
                   <button
                     type="button"
                     onClick={() => handleResolve(c.id)}

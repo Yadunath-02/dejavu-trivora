@@ -7,9 +7,10 @@ import re
 
 from dotenv import load_dotenv
 
-# Always load .env from the repository root if present
+# Always load .env from the repository root if present (local dev only)
 _ROOT_ENV = Path(__file__).resolve().parent.parent / ".env"
-load_dotenv(dotenv_path=_ROOT_ENV, override=True)
+if not os.environ.get("VERCEL"):
+    load_dotenv(dotenv_path=_ROOT_ENV, override=True)
 
 
 def _clean_supabase_url(raw_url: str) -> str:
@@ -31,8 +32,8 @@ class Settings:
     """Centralized runtime settings for DejaVu backend services."""
 
     def __init__(self) -> None:
-        # Refresh from .env if it exists on disk so updated keys are picked up cleanly
-        if _ROOT_ENV.exists():
+        # Refresh from .env in local dev so updated keys are picked up cleanly
+        if not os.environ.get("VERCEL") and _ROOT_ENV.exists():
             load_dotenv(dotenv_path=_ROOT_ENV, override=True)
 
         self.GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
@@ -49,13 +50,32 @@ class Settings:
 
         self.SUPABASE_URL: str = _clean_supabase_url(os.getenv("SUPABASE_URL", ""))
         self.SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "").strip()
-        self.BACKEND_URL: str = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").strip().rstrip("/")
-        self.FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:3000").strip().rstrip("/")
+        self.IS_VERCEL: bool = bool(os.environ.get("VERCEL"))
+        explicit_app_url = (os.getenv("APP_URL") or "").strip().rstrip("/")
+        if explicit_app_url:
+            self.APP_URL: str = explicit_app_url
+        elif self.IS_VERCEL:
+            vercel_host = (
+                (os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or "").strip()
+                or (os.getenv("VERCEL_URL") or "").strip()
+            )
+            vercel_host = re.sub(r"^https?://", "", vercel_host, flags=re.IGNORECASE).rstrip("/")
+            self.APP_URL = f"https://{vercel_host}" if vercel_host else "http://localhost:3000"
+        else:
+            self.APP_URL = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/") or "http://localhost:3000"
+
+        if self.IS_VERCEL:
+            self.FRONTEND_URL: str = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/") or self.APP_URL
+            self.BACKEND_URL: str = (os.getenv("BACKEND_URL") or "").strip().rstrip("/") or f"{self.APP_URL}/svc/api"
+        else:
+            self.FRONTEND_URL = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/") or self.APP_URL
+            self.BACKEND_URL = (os.getenv("BACKEND_URL") or "").strip().rstrip("/") or "http://127.0.0.1:8000"
         self.ENV: str = (os.getenv("DEJAVU_ENV", os.getenv("ENV", "development")) or "development").strip().lower()
 
         raw_origins = os.getenv("ALLOWED_ORIGINS", "")
         parsed_origins = [o.strip().rstrip("/") for o in raw_origins.split(",") if o.strip()]
         default_origins = [
+            self.APP_URL,
             self.FRONTEND_URL,
             "http://localhost:3000",
             "http://127.0.0.1:3000",
@@ -63,7 +83,7 @@ class Settings:
             "http://127.0.0.1:5173",
             "http://localhost:8501",
         ]
-        self.ALLOWED_ORIGINS: list[str] = list(dict.fromkeys(parsed_origins or default_origins))
+        self.ALLOWED_ORIGINS: list[str] = list(dict.fromkeys(o for o in (parsed_origins or default_origins) if o))
 
         # Security, encryption & workspace authentication
         self.INTEGRATION_TOKEN_ENCRYPTION_KEY: str = os.getenv("INTEGRATION_TOKEN_ENCRYPTION_KEY", "").strip()
@@ -78,7 +98,8 @@ class Settings:
         self.GOOGLE_OAUTH_CLIENT_ID: str = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
         self.GOOGLE_OAUTH_CLIENT_SECRET: str = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
         self.GOOGLE_OAUTH_REDIRECT_URI: str = (
-            os.getenv("GOOGLE_OAUTH_REDIRECT_URI", f"{self.BACKEND_URL}/integrations/gmail/callback").strip()
+            (os.getenv("GOOGLE_REDIRECT_URI") or os.getenv("GOOGLE_OAUTH_REDIRECT_URI") or "").strip()
+            or f"{self.BACKEND_URL}/integrations/gmail/callback"
         )
         self.GOOGLE_PUBSUB_VERIFICATION_TOKEN: str = os.getenv("GOOGLE_PUBSUB_VERIFICATION_TOKEN", "").strip()
         self.GMAIL_POLICY_MODE: str = (os.getenv("GMAIL_POLICY_MODE", "user_consent_required") or "user_consent_required").strip().lower()
@@ -91,7 +112,7 @@ class Settings:
             os.getenv("GITHUB_OAUTH_CLIENT_SECRET", "") or os.getenv("GITHUB_CLIENT_SECRET", "")
         ).strip()
         self.GITHUB_REDIRECT_URI: str = (
-            os.getenv("GITHUB_REDIRECT_URI", f"{self.BACKEND_URL}/integrations/github/callback").strip()
+            (os.getenv("GITHUB_REDIRECT_URI") or "").strip() or f"{self.BACKEND_URL}/integrations/github/callback"
         )
         self.GITHUB_WEBHOOK_SECRET: str = os.getenv("GITHUB_WEBHOOK_SECRET", "").strip()
         self.GITHUB_TOKEN: str = os.getenv("GITHUB_TOKEN", "").strip()

@@ -14,8 +14,16 @@ const MODES = [
   { id: "paste", label: "Paste text", Icon: Type },
 ] as const;
 type Mode = (typeof MODES)[number]["id"];
-const DOC_ACCEPT = ".pdf,.docx,.txt,.md";
+const WA_ACCEPT = ".txt,.md,.markdown,text/plain,text/markdown";
+const DOC_ACCEPT = ".pdf,.docx,.txt,.md,.markdown";
+const WA_EXTENSIONS = [".txt", ".md", ".markdown"];
+const DOC_EXTENSIONS = [".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".pptx", ".json"];
 const SOURCE_TYPES = ["Meeting Transcript", "PDF Document", "Project Spec", "Report"];
+
+function hasAllowedExtension(filename: string, allowed: string[]): boolean {
+  const lower = filename.trim().toLowerCase();
+  return allowed.some((ext) => lower.endsWith(ext));
+}
 
 export default function Sources({ data, teamId, refresh, onImported }: {
   data: TeamData; teamId: string; refresh: () => Promise<void>; onImported: (r: ImportResult) => void;
@@ -36,8 +44,25 @@ export default function Sources({ data, teamId, refresh, onImported }: {
   const [inner, setInner] = useState("");
 
   function pick(f: File | null) {
+    if (!f) {
+      setFile(null);
+      return;
+    }
+    const allowed = mode === "whatsapp" ? WA_EXTENSIONS : DOC_EXTENSIONS;
+    if (!hasAllowedExtension(f.name, allowed)) {
+      setFile(null);
+      setMsg({
+        ok: false,
+        text:
+          mode === "whatsapp"
+            ? "Unsupported file type. Choose a .txt, .md, or .markdown chat file."
+            : "Unsupported file type. Choose a .pdf, .docx, .txt, or .md file.",
+      });
+      return;
+    }
+    setMsg(null);
     setFile(f);
-    if (f && !title) setTitle(f.name.replace(/\.[^.]+$/, ""));
+    if (!title) setTitle(f.name.replace(/\.[^.]+$/, ""));
   }
 
   async function submit(e: React.FormEvent) {
@@ -45,19 +70,26 @@ export default function Sources({ data, teamId, refresh, onImported }: {
     setBusy(true); setMsg(null);
     try {
       if (mode === "whatsapp") {
-        if (!file) throw new Error("Choose the exported .txt file first.");
+        if (!file) throw new Error("Choose a .txt or .md chat file first.");
         const rawText = await file.text();
         const r = await api<ImportResult & { participants: string[]; skippedSystem: number; skippedMedia: number }>("/api/ingest/whatsapp", {
           teamId, filename: file.name, text: rawText, devNames, clientNames,
         });
-        scanTextForBackendAlerts({
-          team_id: teamId,
-          title: file.name,
-          text: rawText.slice(0, 8000),
-          source_type: "whatsapp_chat",
-          source_provider: "whatsapp",
-        }).catch(() => {});
-        setMsg({ ok: true, text: `Imported ${r.imported} messages from ${r.participants.length} people. Skipped ${r.skippedSystem} system lines and ${r.skippedMedia} media notes.` });
+        await Promise.allSettled([
+          uploadFileToBackend(file, {
+            teamId,
+            title: file.name,
+            sourceLabel: file.name.toLowerCase().endsWith(".txt") ? "whatsapp" : "Markdown Chat",
+          }),
+          scanTextForBackendAlerts({
+            team_id: teamId,
+            title: file.name,
+            text: rawText.slice(0, 8000),
+            source_type: "whatsapp_chat",
+            source_provider: "whatsapp",
+          }),
+        ]);
+        setMsg({ ok: true, text: `Imported ${r.imported} items from ${r.participants.length} contributor${r.participants.length === 1 ? "" : "s"} (${file.name}).` });
         onImported(r);
       } else {
         if (mode === "file") {
@@ -163,32 +195,64 @@ export default function Sources({ data, teamId, refresh, onImported }: {
   return (
     <div className="flex h-full flex-col">
       <PageHeader title="Ingest" />
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      <div className="min-h-0 w-full flex-1 overflow-y-auto p-6">
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <form onSubmit={submit} className="card space-y-5 self-start p-6">
-          <div role="tablist" aria-label="What are you adding?" className="grid grid-cols-3 gap-1.5 rounded-lg bg-zinc-100 p-1">
+          <div role="tablist" aria-label="What are you adding?" className="grid grid-cols-3 gap-1.5 rounded-xl bg-zinc-100 p-1">
             {MODES.map(({ id, label, Icon }) => (
               <button key={id} type="button" role="tab" aria-selected={mode === id}
                 onClick={() => { setMode(id); setFile(null); setMsg(null); }}
-                className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors ${mode === id ? "bg-white text-zinc-950 shadow-sm" : "text-slate-600 hover:text-zinc-950"}`}>
+                className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium transition-colors ${mode === id ? "bg-white text-[#111111] shadow-xs" : "text-[#52525B] hover:text-[#111111]"}`}>
                 <Icon size={15} aria-hidden />{label}
               </button>
             ))}
           </div>
 
           {mode !== "paste" ? (
-            <label
-              onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-              onDragLeave={() => setDrag(false)}
-              onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files?.[0] ?? null); }}
-              className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-8 text-center transition-colors ${drag ? "border-indigo-500 bg-indigo-50" : "border-line hover:border-zinc-300"}`}>
-              <UploadCloud size={22} className="text-muted" aria-hidden />
-              <span className="text-sm font-medium">{file ? file.name : "Drop a file here or click to choose"}</span>
-              <span className="text-xs text-slate-600">{isWa ? "WhatsApp › group › More › Export chat › Without media (.txt)" : "PDF, DOCX, TXT, or Markdown (.pdf, .docx, .txt, .md), up to 15 MB"}</span>
-              <input type="file" className="sr-only" accept={isWa ? ".txt,text/plain" : DOC_ACCEPT}
-                onChange={(e) => pick(e.target.files?.[0] ?? null)} />
-            </label>
+            <div className="space-y-2.5">
+              <label
+                onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+                onDragLeave={() => setDrag(false)}
+                onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files?.[0] ?? null); }}
+                className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-4 py-8 text-center transition-colors ${drag ? "border-indigo-500 bg-indigo-50" : "border-[#E5E5EA] hover:border-zinc-300"}`}>
+                <UploadCloud size={22} className="text-[#52525B]" aria-hidden />
+                <span className="text-[15px] font-semibold text-[#111111]">{file ? `Replace file (${file.name})` : "Drop a file here or click to choose"}</span>
+                <span className="text-[13.5px] leading-[1.45] text-[#52525B]">
+                  {isWa
+                    ? "WhatsApp Export (.txt) or Markdown chat / notes (.md, .markdown)"
+                    : "PDF, DOCX, TXT, or Markdown (.pdf, .docx, .txt, .md, .markdown), up to 15 MB"}
+                </span>
+                <input
+                  type="file"
+                  className="sr-only"
+                  accept={isWa ? WA_ACCEPT : DOC_ACCEPT}
+                  onChange={(e) => {
+                    pick(e.target.files?.[0] ?? null);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+
+              {file && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5E5EA] bg-[#FAFAFA] px-3.5 py-2.5 text-[13.5px]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <FileText className="h-4 w-4 shrink-0 text-[#52525B]" aria-hidden />
+                    <span className="truncate font-medium text-[#111111]">{file.name}</span>
+                    <span className="shrink-0 tabular-nums text-[#52525B]">
+                      ({Math.max(1, Math.round(file.size / 1024))} KB)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFile(null)}
+                    className="shrink-0 font-medium text-rose-700 hover:underline"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <div>
               <label className="label" htmlFor="paste">Text</label>
@@ -200,9 +264,9 @@ export default function Sources({ data, teamId, refresh, onImported }: {
           {isWa ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <div><label className="label" htmlFor="dev">Dev names</label>
-                <input id="dev" className="input" placeholder="Bren, Arun" value={devNames} onChange={(e) => setDevNames(e.target.value)} /></div>
+                <input id="dev" className="input" placeholder="Alex, Jordan" value={devNames} onChange={(e) => setDevNames(e.target.value)} /></div>
               <div><label className="label" htmlFor="cl">Client names</label>
-                <input id="cl" className="input" placeholder="Ravi" value={clientNames} onChange={(e) => setClientNames(e.target.value)} /></div>
+                <input id="cl" className="input" placeholder="Taylor" value={clientNames} onChange={(e) => setClientNames(e.target.value)} /></div>
               <p className="text-xs text-muted sm:col-span-2">Optional. Everyone else is tagged Other, and you can change roles later.</p>
             </div>
           ) : (
@@ -225,59 +289,59 @@ export default function Sources({ data, teamId, refresh, onImported }: {
         </form>
 
         <section className="card flex min-h-[420px] flex-col p-0">
-          <div className="flex items-center gap-3 border-b border-line p-5">
-            <h3 className="text-base font-semibold text-zinc-950">Sources <span className="font-normal text-slate-600">({data.sources.length})</span></h3>
+          <div className="flex items-center gap-3 border-b border-[#E5E5EA] p-5">
+            <h3 className="text-[16px] font-semibold text-[#111111]">Sources <span className="font-normal tabular-nums text-[#52525B]">({data.sources.length})</span></h3>
             <label className="sr-only" htmlFor="src-q">Search sources</label>
             <input id="src-q" className="input ml-auto max-w-60" placeholder="Search by name or project" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           {!openSource ? (
-            <ul className="flex-1 divide-y divide-line overflow-y-auto">
+            <ul className="flex-1 divide-y divide-[#E5E5EA] overflow-y-auto">
               {sources.map((s) => (
                 <li key={s.id} className="flex items-center gap-3.5 px-5 py-3.5 hover:bg-zinc-50">
                   {typeof s.meta?.fileType === "string"
-                    ? <span className="chip shrink-0 gap-1 font-semibold text-slate-700"><FileText className="h-3.5 w-3.5" aria-hidden />{s.meta.fileType}</span>
+                    ? <span className="chip shrink-0 gap-1 font-semibold text-[#52525B]"><FileText className="h-3.5 w-3.5" aria-hidden />{s.meta.fileType}</span>
                     : <SourceBadge kind={s.kind} />}
                   <button type="button" className="min-w-0 flex-1 text-left" onClick={() => { setOpen(s.id); setInner(""); }}>
-                    <span className="block truncate text-[15px] font-semibold text-zinc-950">{s.name}</span>
-                    <span className="block text-[13px] text-slate-600">
+                    <span className="block truncate text-[15.5px] font-semibold text-[#111111]">{s.name}</span>
+                    <span className="block text-[13.5px] leading-[1.45] text-[#52525B]">
                       {s.message_count} {typeof s.meta?.rows === "number" ? (s.message_count === 1 ? "row" : "rows") : typeof s.meta?.slides === "number" ? (s.message_count === 1 ? "slide" : "slides") : s.kind === "document" ? (s.message_count === 1 ? "chunk" : "chunks") : (s.message_count === 1 ? "item" : "items")}
                       {typeof s.meta?.project === "string" && s.meta.project ? `, ${s.meta.project}` : ""}
                       {typeof s.meta?.sourceType === "string" ? `, ${s.meta.sourceType}` : ""}
                       , added {fmtTime(s.created_at)} by {data.members.find((m) => m.user_id === s.created_by)?.profiles?.display_name ?? "a member"}
                     </span>
                   </button>
-                  <button type="button" className="text-[13px] font-medium text-rose-700 hover:underline" onClick={() => remove(s.id, s.name)}>Delete</button>
+                  <button type="button" className="text-[13.5px] font-medium text-rose-700 hover:underline" onClick={() => remove(s.id, s.name)}>Delete</button>
                 </li>
               ))}
               {!sources.length && (
-                <li className="p-8 text-center text-sm text-muted">{data.sources.length ? "No source matches that search." : "Nothing here yet. Import a chat or add a document to start the memory."}</li>
+                <li className="p-8 text-center text-[14.5px] text-[#52525B]">{data.sources.length ? "No source matches that search." : "Nothing here yet. Import a chat or add a document to start the memory."}</li>
               )}
             </ul>
           ) : (
             <div className="flex flex-1 flex-col">
-              <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E5EA] px-4 py-3">
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setOpen(null)}>Back to sources</button>
                 {typeof openSource.meta?.fileType === "string"
-                  ? <span className="chip shrink-0 gap-1 font-semibold text-zinc-700"><FileText className="h-3 w-3" aria-hidden />{openSource.meta.fileType}</span>
+                  ? <span className="chip shrink-0 gap-1 font-semibold text-[#111111]"><FileText className="h-3.5 w-3.5" aria-hidden />{openSource.meta.fileType}</span>
                   : <SourceBadge kind={openSource.kind} />}
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{openSource.name}</span>
+                <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-[#111111]">{openSource.name}</span>
                 <label className="sr-only" htmlFor="in-q">Search inside this source</label>
-                <input id="in-q" className="input max-w-48 h-8" placeholder="Search inside" value={inner} onChange={(e) => setInner(e.target.value)} />
+                <input id="in-q" className="input max-w-48 h-9" placeholder="Search inside" value={inner} onChange={(e) => setInner(e.target.value)} />
               </div>
-              <ol className="max-h-[560px] flex-1 space-y-2 overflow-y-auto p-4">
+              <ol className="max-h-[560px] flex-1 space-y-2.5 overflow-y-auto p-4">
                 {openItems.map((m) => (
-                  <li key={m.id} className="rounded-lg border border-line p-3">
-                    <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted">
-                      <span className="font-medium text-zinc-800">{m.sender}</span>
+                  <li key={m.id} className="rounded-2xl border border-[#E5E5EA] p-3.5">
+                    <div className="mb-1 flex flex-wrap items-center gap-2 text-[13px] text-[#52525B]">
+                      <span className="font-semibold text-[#111111]">{m.sender}</span>
                       <span className={`chip tag-${m.sender_tag}`}>{m.sender_tag}</span>
-                      <time dateTime={m.sent_at ?? undefined}>{fmtTime(m.sent_at)}</time>
-                      {m.url && <a href={m.url} target="_blank" rel="noreferrer noopener" className="text-indigo-700 hover:underline">Open original</a>}
+                      <time className="tabular-nums" dateTime={m.sent_at ?? undefined}>{fmtTime(m.sent_at)}</time>
+                      {m.url && <a href={m.url} target="_blank" rel="noreferrer noopener" className="font-medium text-indigo-700 hover:underline">Open original</a>}
                     </div>
-                    {m.subject && <p className="text-sm font-medium">{m.subject}</p>}
-                    <p className="whitespace-pre-wrap text-sm text-zinc-700">{m.body}</p>
+                    {m.subject && <p className="text-[14.5px] font-semibold text-[#111111]">{m.subject}</p>}
+                    <p className="whitespace-pre-wrap text-[14.5px] leading-[1.6] text-[#1C1C1E]">{m.body}</p>
                   </li>
                 ))}
-                {!openItems.length && <li className="p-6 text-center text-sm text-muted">Nothing inside matches that search.</li>}
+                {!openItems.length && <li className="p-6 text-center text-[14.5px] text-[#52525B]">Nothing inside matches that search.</li>}
               </ol>
             </div>
           )}
@@ -286,14 +350,14 @@ export default function Sources({ data, teamId, refresh, onImported }: {
 
       {people.length > 0 && (
         <section className="card mt-6 p-5">
-          <h3 className="font-semibold">People and roles</h3>
-          <p className="mb-3 text-sm text-muted">Roles drive the Client, Dev and Other filter on the map.</p>
-          <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
+          <h3 className="text-[16px] font-semibold text-[#111111]">People and roles</h3>
+          <p className="mb-3 text-[14px] leading-[1.45] text-[#52525B]">Roles drive the Client, Dev and Other filter on the map.</p>
+          <ul className="grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
             {people.map(([name, p]) => (
-              <li key={name} className="flex items-center gap-3 text-sm">
-                <span className="min-w-0 flex-1 truncate">{name} <span className="text-xs text-muted">({p.n})</span></span>
+              <li key={name} className="flex items-center gap-3 text-[14px]">
+                <span className="min-w-0 flex-1 truncate font-medium text-[#111111]">{name} <span className="text-[13px] tabular-nums text-[#52525B]">({p.n})</span></span>
                 <label className="sr-only" htmlFor={`r-${name}`}>Role for {name}</label>
-                <select id={`r-${name}`} className="input w-28 h-8" value={p.tag} onChange={(e) => setTag(name, e.target.value)}>
+                <select id={`r-${name}`} className="input w-28 h-9 text-[13.5px]" value={p.tag} onChange={(e) => setTag(name, e.target.value)}>
                   <option>Client</option><option>Dev</option><option>Other</option>
                 </select>
               </li>

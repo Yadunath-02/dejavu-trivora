@@ -6,8 +6,8 @@ export type SenderTag = "Client" | "Dev" | "Other";
 export type TagRules = {
   clientDomains?: string; // "acme.com, bigcorp.in"
   devDomains?: string;    // "ourteam.dev"
-  clientNames?: string;   // names or emails: "Ravi, ravi@acme.com"
-  devNames?: string;      // "Bren, Arun"
+  clientNames?: string;   // names or emails: "Taylor, taylor@client.com"
+  devNames?: string;      // "Alex, Jordan"
 };
 
 const list = (s?: string) =>

@@ -64,7 +64,7 @@ export default function Login() {
           <circle cx="300" cy="300" r="16" fill="#fafafa" />
         </svg>
         <div className="relative max-w-md">
-          <h1 className="text-[34px] font-semibold leading-[1.15] tracking-tight">Every decision your team made, one search away.</h1>
+          <h1 className="text-[34px] font-semibold leading-[1.15] tracking-tight text-white">Every decision your team made, one search away.</h1>
           <p className="mt-4 text-[15px] leading-relaxed text-zinc-400">
             DejaVu collects your WhatsApp groups, mail, repos and documents into one shared memory, groups them by topic and flags when a question was already answered.
           </p>

@@ -15,8 +15,6 @@ const cite = (rows: (MessageRow & { hits?: string[]; score?: number })[]): Cite[
     body: r.body, url: r.url ?? null, source_kind: r.source_kind, source_name: r.source_name, hits: r.hits ?? [], score: r.score ?? 0,
   }));
 
-const BACKEND_URL = (process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
-
 function isStructuredFilterQuery(text: string): boolean {
   const s = text.trim();
   if (/(?:^|\s)(?:from|tag|source|after|before):/i.test(s)) return true;
@@ -30,7 +28,7 @@ export async function POST(req: Request) {
   const ctx = await withUser(req);
   if (ctx instanceof NextResponse) return ctx;
   try {
-    const { teamId, message } = await req.json();
+    const { teamId, message, history } = await req.json();
     const denied = await requireMember(ctx.db, teamId);
     if (denied) return denied;
     if (!teamId || !message?.trim()) return fail("Empty message", 400);
@@ -38,10 +36,20 @@ export async function POST(req: Request) {
     // Forward natural-language questions directly to FastAPI POST /chat
     if (!isStructuredFilterQuery(message)) {
       try {
-        const bRes = await fetch(`${BACKEND_URL}/chat`, {
+        const backendUrl = (
+          process.env.BACKEND_URL ||
+          process.env.NEXT_PUBLIC_BACKEND_URL ||
+          "http://127.0.0.1:8000"
+        ).replace(/\/+$/, "");
+        const bRes = await fetch(`${backendUrl}/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: message, session_id: teamId, team_id: teamId }),
+          body: JSON.stringify({
+            question: message,
+            session_id: teamId,
+            team_id: teamId,
+            history: Array.isArray(history) ? history : undefined,
+          }),
         });
         if (bRes.ok) {
           const b = await bRes.json();
@@ -59,7 +67,12 @@ export async function POST(req: Request) {
             hits: [],
             score: c.similarity ?? 1,
           }));
-          const meta = { mode: b.evidence_status || "answer", citations: bCites, why: b.confidence_note || "" };
+          const meta = {
+            mode: b.evidence_status || "answer",
+            citations: bCites,
+            why: b.confidence_note || "",
+            suggestions: b.suggestions ?? b.suggested_followups ?? [],
+          };
           await ctx.db.from("chat_messages").insert({ team_id: teamId, role: "user", content: message });
           await ctx.db.from("chat_messages").insert({ team_id: teamId, role: "assistant", content: b.answer, meta });
           return NextResponse.json({ reply: b.answer, meta });

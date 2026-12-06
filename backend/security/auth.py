@@ -42,10 +42,14 @@ def normalize_workspace_slug(raw: str) -> str:
 
 
 def get_signing_secret() -> str:
-    """Return configured AUTH_SESSION_SECRET or an explicit non-prod process secret."""
+    """Return configured AUTH_SESSION_SECRET or a deterministic server secret on Vercel/non-prod."""
     settings = get_settings()
     if settings.AUTH_SESSION_SECRET and len(settings.AUTH_SESSION_SECRET) >= 16:
         return settings.AUTH_SESSION_SECRET
+    if settings.INTEGRATION_TOKEN_ENCRYPTION_KEY and len(settings.INTEGRATION_TOKEN_ENCRYPTION_KEY) >= 16:
+        return settings.INTEGRATION_TOKEN_ENCRYPTION_KEY
+    if settings.IS_VERCEL and (settings.SUPABASE_KEY or settings.GEMINI_API_KEY):
+        return hashlib.sha256(f"{settings.SUPABASE_KEY}:{settings.GEMINI_API_KEY}".encode("utf-8")).hexdigest()
     if settings.is_production:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

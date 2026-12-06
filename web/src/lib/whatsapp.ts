@@ -10,6 +10,7 @@ export type ParsedMessage = {
   sentAt: string | null; // ISO string
   body: string;
   rawTimestamp: string;
+  subject?: string | null;
 };
 
 export type ParseResult = {
@@ -126,4 +127,147 @@ export function parseWhatsApp(text: string, tzOffset = "+05:30"): ParseResult {
 
   const participants = [...new Set(messages.map((m) => m.sender))];
   return { messages, skippedSystem, skippedMedia, dateOrder: order, participants };
+}
+
+/** Strip basic Markdown wrappers (code fences, blockquotes, list markers, bold **) before running WhatsApp parsing. */
+function stripMarkdownWrappers(raw: string): string {
+  const out: string[] = [];
+  for (const rawLine of raw.replace(/\r\n?/g, "\n").split("\n")) {
+    const t = rawLine.trim();
+    if (/^```/.test(t)) continue;
+    const unwrapped = rawLine
+      .replace(/^\s*>\s?/, "")
+      .replace(/^\s*[-*+]\s+/, "")
+      .replace(/\*\*/g, "")
+      .replace(/__/g, "");
+    out.push(unwrapped);
+  }
+  return out.join("\n");
+}
+
+function detectMarkdownDate(text: string): string | null {
+  const iso = /\b(20\d{2})-(\d{2})-(\d{2})\b/.exec(text);
+  if (iso) {
+    const d = new Date(`${iso[1]}-${iso[2]}-${iso[3]}T09:00:00+05:30`);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  const dmy = /\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](20\d{2})\b/.exec(text);
+  if (dmy) {
+    const dd = dmy[1].padStart(2, "0");
+    const mm = dmy[2].padStart(2, "0");
+    const d = new Date(`${dmy[3]}-${mm}-${dd}T09:00:00+05:30`);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return null;
+}
+
+/**
+ * Parse Markdown chat transcripts or structured notes when standard WhatsApp timestamps are absent.
+ * Detects speaker lines (`**Name:** msg` / `Name: msg`) or splits by headings (`#`, `##`, `###`) & paragraphs.
+ */
+function parseMarkdownChatOrNotes(text: string, filename = "chat.md"): ParseResult {
+  const clean = text.replace(/\r\n?/g, "\n");
+  const lines = clean.split("\n");
+  const fallbackIso = detectMarkdownDate(clean) ?? new Date().toISOString();
+
+  let currentHeading = filename.replace(/\.[^.]+$/, "") || "Markdown Notes";
+  let currentDate = fallbackIso;
+  const messages: ParsedMessage[] = [];
+  let activeMsg: ParsedMessage | null = null;
+  let paragraphBuf: string[] = [];
+
+  const flushParagraph = () => {
+    if (!paragraphBuf.length) return;
+    const body = paragraphBuf.join("\n").trim();
+    paragraphBuf = [];
+    if (!body) return;
+    messages.push({
+      sender: "Markdown Notes",
+      sentAt: currentDate,
+      body,
+      rawTimestamp: currentDate.slice(0, 10),
+      subject: currentHeading,
+    });
+  };
+
+  const flushActive = () => {
+    if (!activeMsg) return;
+    activeMsg.body = activeMsg.body.trim();
+    if (activeMsg.body) messages.push(activeMsg);
+    activeMsg = null;
+  };
+
+  const speakerRe = /^(?:[-*+]\s+|>\s*)?(?:\*\*([A-Za-z0-9 ._-]{2,40}?):?\*\*:?|([A-Za-z][A-Za-z0-9 ._-]{1,32}):)\s+(.+)$/;
+  const skipPrefixes = new Set([
+    "date", "project", "attendees", "participants", "topic", "subject", "title", "source",
+    "http", "https", "decision", "decided", "problem", "issue", "solution", "fix",
+    "action item", "summary", "rationale", "note", "notes", "status", "key details",
+  ]);
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^```/.test(trimmed)) continue;
+
+    const lineDate = detectMarkdownDate(trimmed);
+    if (lineDate) currentDate = lineDate;
+
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushActive();
+      flushParagraph();
+      currentHeading = headingMatch[1].replace(/\*\*/g, "").trim() || currentHeading;
+      continue;
+    }
+
+    if (!trimmed) {
+      flushActive();
+      flushParagraph();
+      continue;
+    }
+
+    const sp = speakerRe.exec(trimmed);
+    const candidateSpeaker = (sp?.[1] || sp?.[2] || "").trim();
+    if (sp && candidateSpeaker && !skipPrefixes.has(candidateSpeaker.toLowerCase())) {
+      flushParagraph();
+      flushActive();
+      activeMsg = {
+        sender: candidateSpeaker,
+        sentAt: currentDate,
+        body: sp[3].trim(),
+        rawTimestamp: currentDate.slice(0, 10),
+        subject: currentHeading,
+      };
+      continue;
+    }
+
+    if (activeMsg) {
+      activeMsg.body += `\n${trimmed}`;
+    } else {
+      paragraphBuf.push(trimmed);
+    }
+  }
+
+  flushActive();
+  flushParagraph();
+
+  const participants = [...new Set(messages.map((m) => m.sender))];
+  return {
+    messages,
+    skippedSystem: 0,
+    skippedMedia: 0,
+    dateOrder: "DMY",
+    participants,
+  };
+}
+
+export function parseWhatsAppOrMarkdown(
+  text: string,
+  opts?: { filename?: string; tzOffset?: string },
+): ParseResult {
+  const tzOffset = opts?.tzOffset ?? "+05:30";
+  const filename = opts?.filename ?? "chat.txt";
+  const unwrapped = stripMarkdownWrappers(text);
+  const wa = parseWhatsApp(unwrapped, tzOffset);
+  if (wa.messages.length >= 1) return wa;
+  return parseMarkdownChatOrNotes(text, filename);
 }
