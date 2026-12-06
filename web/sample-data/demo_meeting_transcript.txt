@@ -1,0 +1,16 @@
+DejaVu Engineering Architecture Sync — Payment Gateway & Session Resilience
+Date: 2026-04-02
+Project: Payments
+Attendees: Priya Nair, Arjun Mehta, Rohan Kulkarni, Kavita Menon
+
+[00:02:15] Priya Nair:
+Problem: Earlier this quarter, RFC-014 mandated 3 synchronous fixed retries every 10 seconds whenever the checkout payment gateway timed out. Under peak load yesterday, those fixed 10-second retries triggered a synchronized thundering-herd spike that saturated all checkout worker threads and caused cascading 504 gateway timeouts.
+
+[00:08:40] Arjun Mehta:
+Solution: We tested capped exponential backoff with full random jitter (2s base delay, 16s max backoff, max 3 attempts) paired with a circuit breaker that opens for 30 seconds after 5 consecutive upstream 504 failures. Latency p99 stabilized cleanly in staging.
+
+[00:14:10] Priya Nair:
+Decision: Effective immediately for Payments API v2, we are deprecating RFC-014 fixed 10-second retries and switching all payment gateway retry loops to capped exponential backoff with jitter (2s base, 16s cap) plus a 5-failure circuit breaker. Arjun Mehta owns rolling out the updated retry policy by April 6, 2026.
+
+[00:19:05] Rohan Kulkarni:
+Action Item: Enable PgBouncer transaction pooling across all payment workers and enforce a 4000ms SQL statement_timeout on checkout queries so stalled database connections cannot exhaust the pool during upstream spikes.

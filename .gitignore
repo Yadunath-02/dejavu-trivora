@@ -1,0 +1,47 @@
+# Python environments & caches
+.venv/
+venv/
+backend/.venv/
+__pycache__/
+*.pyc
+*.pyo
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+web/.env
+web/.env.local
+web/.env.*.local
+!web/.env.local.example
+.streamlit/secrets.toml
+
+# Local runtime state stores
+.dejavu_integrations.json
+backend/integrations_store.json
+backend/chat_history.json
+backend/alerts_store.json
+
+# Frontend build & dependencies
+node_modules/
+web/node_modules/
+web/.next/
+web/.dist/
+web/dist/
+web/out/
+*.tsbuildinfo
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE files
+.vscode/
+.idea/

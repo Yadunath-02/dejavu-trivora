@@ -1,0 +1,90 @@
+{
+  "organization": "VeloPay Technologies (Synthetic Multi-Platform Benchmark)",
+  "scenarios": [
+    {
+      "id": "scenario_a_gmail_decision",
+      "provider": "gmail",
+      "source_type": "email_thread",
+      "external_id": "thread:msg_rfc019_switch",
+      "title": "Re: [Architecture] Switching Payment Retries to Exponential Backoff + Jitter",
+      "author": "priya@velopay.io",
+      "timestamp": "2026-03-14T10:20:00Z",
+      "project": "Payments",
+      "expected_relevance": true,
+      "content": "Priya Nair: Following yesterday's gateway timeout spike, we approved replacing fixed 10s synchronous retries (RFC-014) with capped exponential backoff + jitter and circuit breaking after 5 consecutive failures. Arjun Mehta concurred."
+    },
+    {
+      "id": "scenario_b_drive_legacy_rfc",
+      "provider": "google_drive",
+      "source_type": "google_doc",
+      "external_id": "drive:doc_rfc014_fixed_retries",
+      "title": "RFC-014: Fixed Interval Payment Retries",
+      "author": "arjun@velopay.io",
+      "timestamp": "2026-01-12T09:00:00Z",
+      "project": "Payments",
+      "expected_relation_to_a": "supersedes",
+      "content": "Arjun Mehta: Gateway timeouts should perform 3 synchronous fixed retries every 10 seconds to minimize partial declines."
+    },
+    {
+      "id": "scenario_c_meet_postmortem",
+      "provider": "google_meet",
+      "source_type": "meeting_transcript",
+      "external_id": "conferenceRecords/meet_inc_20260320",
+      "title": "Google Meet Transcript: Checkout Connection Pool Exhaustion Review",
+      "author": "Rohan Kulkarni",
+      "timestamp": "2026-03-20T15:00:00Z",
+      "project": "Infrastructure",
+      "content": "Rohan Kulkarni: Root cause of INC-402 was max_connections saturation in pgBouncer when checkout workers held idle transactions during slow webhook callbacks. Mitigation: set statement_timeout to 4000ms and pool_mode=transaction."
+    },
+    {
+      "id": "scenario_d_github_fix_pr",
+      "provider": "github",
+      "source_type": "github_pr",
+      "external_id": "gh:velopay/payments-api#312",
+      "title": "velopay/payments-api#312: Enforce transaction pooling & 4s statement_timeout",
+      "author": "rohan-k",
+      "timestamp": "2026-03-21T11:45:00Z",
+      "project": "Infrastructure",
+      "expected_relation_to_c": "solved_by",
+      "content": "Fixes pgBouncer connection exhaustion seen during INC-402 by configuring pool_mode=transaction and statement_timeout=4000ms across checkout workers."
+    },
+    {
+      "id": "scenario_e_gmail_noise_otp",
+      "provider": "gmail",
+      "source_type": "email_thread",
+      "external_id": "thread:msg_noise_otp_01",
+      "title": "Your verification code is 492811",
+      "author": "no-reply@accounts.example.com",
+      "labels": ["INBOX"],
+      "expected_relevance": false,
+      "expected_skip_reason": "no_reply_automated_notification",
+      "content": "Your one-time verification code is 492811. It expires in 10 minutes."
+    },
+    {
+      "id": "scenario_f_gmail_newsletter",
+      "provider": "gmail",
+      "source_type": "email_thread",
+      "external_id": "thread:msg_noise_promo_02",
+      "title": "Cloud Weekly Digest: Top Kubernetes Tools",
+      "author": "digest@cloudnews.example.com",
+      "headers": {"list-unsubscribe": "<mailto:unsub@cloudnews.example.com>"},
+      "expected_relevance": false,
+      "expected_skip_reason": "automated_mailing_list_or_newsletter",
+      "content": "Read our sponsored picks for developer teams this week."
+    },
+    {
+      "id": "scenario_g_unrecorded_meet",
+      "provider": "google_meet",
+      "source_type": "meeting_transcript",
+      "external_id": "conferenceRecords/meet_unrecorded_01",
+      "has_transcript": false,
+      "expected_skip_reason": "no_recorded_transcript_artifact"
+    },
+    {
+      "id": "scenario_h_cross_workspace_isolation",
+      "workspace_a": "ws_velopay_alpha",
+      "workspace_b": "ws_competitor_beta",
+      "expected_cross_leakage": 0
+    }
+  ]
+}

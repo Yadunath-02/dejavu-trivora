@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+/* Echo light theme: zinc paper and ink, one indigo signal colour for memory,
+   and soft semantic tints (emerald = decision, amber = alert, rose = conflict). */
+:root {
+  color-scheme: light;
+  --bg: #fafafa;       /* paper */
+  --panel: #ffffff;    /* surfaces */
+  --panel-2: #f4f4f5;  /* hover / inset */
+  --line: #e4e4e7;
+  --text: #18181b;     /* ink */
+  --muted: #475569;    /* slate-600 readable muted */
+  --accent: #4f46e5;   /* echo signal */
+  --accent-2: #4338ca;
+  --danger: #e11d48;
+  --ok: #059669;
+  --warn: #d97706;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel2: var(--panel-2);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent2: var(--accent-2);
+  --color-danger: var(--danger);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+html, body { background: var(--bg); color: var(--text); }
+body { font-family: var(--font-sans); font-size: 15px; line-height: 1.5; }
+h1, h2, h3 { letter-spacing: -0.01em; }
+.tabular { font-variant-numeric: tabular-nums; }
+
+@utility btn { @apply inline-flex min-h-[40px] shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition-[background-color,border-color,box-shadow,transform] duration-150 active:translate-y-px disabled:pointer-events-none disabled:opacity-50; }
+@utility btn-primary { @apply btn bg-zinc-900 text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.12),0_1px_2px_rgb(0_0_0/0.2)] hover:bg-zinc-800; }
+@utility btn-ghost { @apply btn border border-zinc-300 bg-white text-zinc-800 shadow-[0_1px_2px_rgb(0_0_0/0.05)] hover:border-zinc-400 hover:bg-zinc-50; }
+@utility btn-danger { @apply btn border border-rose-200 bg-white text-rose-700 hover:border-rose-300 hover:bg-rose-50; }
+@utility btn-sm { @apply min-h-[34px] px-3 py-1.5 text-[13.5px]; }
+@utility input { @apply min-h-[40px] w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-[15px] shadow-[0_1px_2px_rgb(0_0_0/0.04)] text-zinc-900 placeholder:text-slate-500 outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10; }
+@utility label { @apply mb-1.5 block text-sm font-medium text-slate-700; }
+@utility card { @apply rounded-xl border border-zinc-200 bg-white; }
+@utility chip { @apply inline-flex items-center rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-xs font-medium text-slate-700; }
+@utility tag-Client { @apply border-sky-200 bg-sky-50 text-sky-800; }
+@utility tag-Dev { @apply border-emerald-200 bg-emerald-50 text-emerald-800; }
+@utility tag-Other { @apply border-zinc-200 bg-zinc-50 text-zinc-600; }
+
+*:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #d4d4d8; border-radius: 9999px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

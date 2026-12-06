@@ -1,0 +1,55 @@
+01/12/2026, 9:02 pm - Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them. Learn more.
+01/12/2026, 9:02 pm - Bren created group "Echo Squad"
+01/12/2026, 9:03 pm - Bren added Arun, Meera, Kiran
+01/12/2026, 9:05 pm - Bren: Guys TRIVORA problem statement is out. We are doing Project Echo, the organisational memory one
+01/12/2026, 9:06 pm - Arun: Nice. What's the deadline?
+01/12/2026, 9:06 pm - Bren: Submission deadline is 7th Dec midnight. Demo to judges on 8th
+01/12/2026, 9:08 pm - Meera: I can take frontend and UI. Thinking Next.js with a clean dark theme
+01/12/2026, 9:09 pm - Kiran: I'll do backend and database. Supabase or Firebase?
+01/12/2026, 9:11 pm - Arun: Supabase. Postgres plus auth in one place, and pgvector if we need it
+01/12/2026, 9:12 pm - Bren: Ok decided, we will use Supabase for login and the database
+01/12/2026, 9:14 pm - Kiran: For login should we do email password or Google sign in?
+01/12/2026, 9:15 pm - Bren: Email password first. Google sign in later if time permits
+01/12/2026, 9:20 pm - Meera: How do teams work? Like one person creates a team and others join with a code?
+01/12/2026, 9:21 pm - Bren: Yes. Team creator gets a 6 letter join code, everyone in the team sees the same shared space
+01/12/2026, 9:22 pm - Arun: And each member can add their own API keys right? Gmail etc
+01/12/2026, 9:23 pm - Bren: Yes separate api field per member. Gmail first, Notion and Slack later
+02/12/2026, 10:30 am - Kiran: Gmail API needs OAuth. We have to create a Google Cloud project and add test users
+02/12/2026, 10:32 am - Arun: Can we tag emails as Client, Dev or Other based on the sender domain?
+02/12/2026, 10:33 am - Bren: Yes rule based, no AI for that. Keep AI only for summaries
+02/12/2026, 10:35 am - Meera: What about WhatsApp? There is no official API for personal chats
+02/12/2026, 10:36 am - Bren: We use the export chat option. Upload the txt file and parse it
+02/12/2026, 10:37 am - Kiran: Parsing the txt file is easy with regex, date time sender message
+02/12/2026, 10:40 am - Arun: Timestamps are important, judges want to see where each point came from
+02/12/2026, 7:15 pm - Meera: Idea for the main screen: a graph map with topics as nodes. Click a node and see the summary and the original messages
+02/12/2026, 7:16 pm - Bren: Love it. Like a tree summary map
+02/12/2026, 7:18 pm - Arun: Which model for summaries? Gemini has a free tier
+02/12/2026, 7:19 pm - Bren: Gemini it is. I'll put the key in the .env file
+02/12/2026, 7:21 pm - Kiran: Don't commit the .env to GitHub please 😅
+03/12/2026, 11:00 am - Meera: Also a chat box where you can ask for summaries or search a keyword
+03/12/2026, 11:02 am - Arun: Search should support filters like from a person or only gmail
+03/12/2026, 11:05 am - Kiran: Supabase schema is ready. Tables for teams, members, messages, topics
+03/12/2026, 11:06 am - Kiran: Also added created_by and timestamps on every table so we can do audit and revert later
+03/12/2026, 4:40 pm - Meera: Login page bug, the signup button is not working on mobile
+03/12/2026, 4:55 pm - Meera: Fixed it, was a z-index issue
+03/12/2026, 9:10 pm - Arun: Where do we deploy? Vercel for frontend?
+03/12/2026, 9:11 pm - Bren: Vercel for the Next.js app, Supabase is already cloud. Final decision
+03/12/2026, 9:13 pm - Kiran: Need the live link before submission, judges check it
+04/12/2026, 8:00 pm - Meera: <Media omitted>
+04/12/2026, 8:01 pm - Meera: That's the Figma for the graph page. Purple nodes for topics, grey for keywords
+04/12/2026, 8:05 pm - Arun: Looks good. Pitch idea: "Echo remembers what your team forgot"
+04/12/2026, 8:06 pm - Bren: 🔥 use that in the slides
+04/12/2026, 8:10 pm - Kiran: Task split for tomorrow:
+Meera - graph page and chat UI
+Kiran - Gmail import and deploy
+Arun - WhatsApp parser and demo data
+Bren - slides and demo video
+04/12/2026, 8:12 pm - Arun: Agreed 👍
+05/12/2026, 1:15 pm - Kiran: Gmail OAuth error, redirect URI mismatch
+05/12/2026, 1:30 pm - Kiran: Fixed, had to add the Vercel domain in Google Cloud console
+05/12/2026, 6:45 pm - Bren: Reminder demo video must be under 3 minutes
+05/12/2026, 6:47 pm - Meera: Let's do a final run through tonight at 10
+05/12/2026, 7:30 pm - Kiran: Supabase free tier paused our project once. Final: we will use Firebase for the database instead
+05/12/2026, 7:32 pm - Bren: Wait, we already decided Supabase on day 1. Let's discuss before switching
+05/12/2026, 8:20 pm - Arun: Should we tag emails as Client, Dev or Other using the sender domain?
+05/12/2026, 8:21 pm - Meera: Arun we discussed this already 😂 check Echo
