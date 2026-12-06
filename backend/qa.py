@@ -567,12 +567,15 @@ Return strict JSON with these exact keys:
 - "related_people": array of relevant person/team names explicitly mentioned in the retrieved cards (empty array if none).
 """
 
-    llm_res = generate_json(
-        prompt=prompt,
-        system_instruction=system_instruction,
-        default={},
-        temperature=0.0,
-    )
+    try:
+        llm_res = generate_json(
+            prompt=prompt,
+            system_instruction=system_instruction,
+            default={},
+            temperature=0.0,
+        )
+    except Exception:
+        llm_res = {}
     if not isinstance(llm_res, dict):
         llm_res = {}
 
@@ -581,6 +584,33 @@ Return strict JSON with these exact keys:
         status = "partial"
 
     answer_text = str(llm_res.get("answer") or "").strip()
+    if not answer_text and source_catalog:
+        # Clean, deduplicated fallback directly from retrieved sources if all LLM models are rate-limited
+        seen_snippets: set[str] = set()
+        fallback_lines: list[str] = []
+        fallback_cites: list[dict[str, Any]] = []
+        for ref_num, meta in list(source_catalog.items())[:4]:
+            snippet = " ".join(str(meta.get("quote") or "").split())[:220]
+            key = f"{meta.get('doc_title', '')}:{snippet[:80]}".lower()
+            if key in seen_snippets or not snippet:
+                continue
+            seen_snippets.add(key)
+            fallback_lines.append(f"• {meta.get('doc_title', 'Source')}: {snippet} [{ref_num}]")
+            fallback_cites.append(
+                {
+                    "ref": ref_num,
+                    "doc_title": meta.get("doc_title", "Unknown Document"),
+                    "page": meta.get("page", 1),
+                    "quote": snippet,
+                    "source_type": meta.get("source_type", ""),
+                    "similarity": meta.get("similarity", 0.0),
+                }
+            )
+        if fallback_lines:
+            answer_text = "\n".join(fallback_lines)
+            status = "partial"
+            llm_res["citations"] = fallback_cites
+            llm_res["confidence_note"] = "Retrieved directly from matching team records."
     if not answer_text:
         status = "insufficient"
         answer_text = "I could not synthesize a grounded answer from the retrieved organizational memory."
@@ -738,16 +768,19 @@ def _try_live_gmail_fallback(
         + "\n\nAnswer the question strictly from these emails, stating the exact Date, Sender, and Subject with inline citations like [1]. "
         "Return JSON with keys: answer, evidence_status ('sufficient' or 'partial'), confidence_note."
     )
-    llm_res = generate_json(
-        prompt=prompt,
-        system_instruction=(
-            "You are DejaVu. Answer strictly from the provided live Gmail messages at temperature 0.0. "
-            "Always cite [1], [2], etc. Never invent dates or senders."
-        ),
-        default={"answer": "", "evidence_status": "sufficient", "confidence_note": "Answered from live Gmail search."},
-        temperature=0.0,
-    )
-    answer_text = str(llm_res.get("answer") or "").strip()
+    try:
+        llm_res = generate_json(
+            prompt=prompt,
+            system_instruction=(
+                "You are DejaVu. Answer strictly from the provided live Gmail messages at temperature 0.0. "
+                "Always cite [1], [2], etc. Never invent dates or senders."
+            ),
+            default={"answer": "", "evidence_status": "sufficient", "confidence_note": "Answered from live Gmail search."},
+            temperature=0.0,
+        )
+    except Exception:
+        llm_res = {}
+    answer_text = str(llm_res.get("answer") or "").strip() if isinstance(llm_res, dict) else ""
     if not answer_text:
         top = live_msgs[0]
         answer_text = f"Your latest matching email was from {top['sender']} on {top['date']} with subject \"{top['subject']}\" [1]."

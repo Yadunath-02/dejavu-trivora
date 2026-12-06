@@ -53,10 +53,10 @@ async def lifespan(_app: FastAPI):
 
     async def _auto_sync_loop() -> None:
         try:
-            await asyncio.sleep(5)
+            await asyncio.sleep(15)
             while True:
                 await sync_all_connected_providers()
-                await asyncio.sleep(300)
+                await asyncio.sleep(3600)
         except asyncio.CancelledError:
             return
 

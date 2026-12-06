@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import json
+import os
 import random
 import re
 import time
@@ -17,8 +18,7 @@ T = TypeVar("T")
 
 GENERATE_MODEL_FALLBACKS = [
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
 ]
 EMBED_MODEL_FALLBACKS = [
@@ -88,17 +88,38 @@ def _run_with_retry(fn: Callable[[], T], max_retries: int = 2) -> T:
             attempt += 1
 
 
+def _get_api_keys() -> list[str]:
+    """Return ordered, deduplicated Gemini API keys from GEMINI_API_KEYS / GEMINI_API_KEY."""
+    settings = get_settings()
+    raw = ",".join(
+        p for p in [os.getenv("GEMINI_API_KEYS", ""), settings.GEMINI_API_KEY or ""] if p
+    )
+    keys: list[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned not in keys:
+            keys.append(cleaned)
+    return keys
+
+
+@lru_cache(maxsize=8)
+def _get_genai_client_for_key(api_key: str) -> genai.Client:
+    """Initialize and cache a google-genai client for a specific API key."""
+    settings = get_settings()
+    if settings.GEMINI_USE_VERTEXAI:
+        return genai.Client(vertexai=True, api_key=api_key)
+    return genai.Client(api_key=api_key)
+
+
 @lru_cache(maxsize=1)
 def get_genai_client() -> genai.Client:
     """Initialize and cache the official google-genai client."""
-    settings = get_settings()
-    if not settings.gemini_configured:
+    keys = _get_api_keys()
+    if not keys:
         raise RuntimeError(
             "GEMINI_API_KEY is not configured. Set a valid key in .env or environment variables."
         )
-    if settings.GEMINI_USE_VERTEXAI:
-        return genai.Client(vertexai=True, api_key=settings.GEMINI_API_KEY)
-    return genai.Client(api_key=settings.GEMINI_API_KEY)
+    return _get_genai_client_for_key(keys[0])
 
 
 def embed_text(text: str) -> list[float]:
@@ -233,9 +254,13 @@ def generate_json(
     default: Any = None,
     temperature: float = 0.1,
 ) -> dict | list:
-    """Call Gemini with JSON response MIME type, defensive parsing, retries, and 404 fallback."""
+    """Call Gemini with JSON response MIME type, key/model 429 fallback, and defensive parsing."""
     settings = get_settings()
-    client = get_genai_client()
+    keys = _get_api_keys()
+    if not keys:
+        raise RuntimeError(
+            "GEMINI_API_KEY is not configured. Set a valid key in .env or environment variables."
+        )
 
     config_kwargs: dict[str, Any] = {
         "response_mime_type": "application/json",
@@ -248,21 +273,26 @@ def generate_json(
     last_exc: Exception | None = None
     response = None
 
-    for model_id in candidates:
-        try:
-            response = _run_with_retry(
-                lambda m=model_id: client.models.generate_content(
-                    model=m,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(**config_kwargs),
+    for api_key in keys:
+        client = _get_genai_client_for_key(api_key)
+        for model_id in candidates:
+            try:
+                response = _run_with_retry(
+                    lambda c=client, m=model_id: c.models.generate_content(
+                        model=m,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**config_kwargs),
+                    ),
+                    max_retries=1,
                 )
-            )
+                break
+            except (genai_errors.APIError, Exception) as exc:
+                last_exc = exc
+                if _is_not_found_error(exc) or _is_transient_error(exc):
+                    continue
+                raise
+        if response is not None:
             break
-        except (genai_errors.APIError, Exception) as exc:
-            last_exc = exc
-            if _is_not_found_error(exc):
-                continue
-            raise
 
     if response is None:
         raise RuntimeError(f"All generation models failed ({candidates}): {last_exc}")

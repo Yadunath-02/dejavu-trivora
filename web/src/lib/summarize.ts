@@ -24,8 +24,8 @@ export async function summarizeTopic(db: SupabaseClient, teamId: string, topicId
   if (geminiEnabled()) {
     try {
       summary = await gemini(summaryPrompt(topic.name, msgs));
-    } catch (e) {
-      summary = extractiveSummary(msgs, topic.keywords) + `\n\n(Gemini unavailable: ${(e as Error).message})`;
+    } catch {
+      summary = extractiveSummary(msgs, topic.keywords);
       engine = "rules";
     }
   } else {

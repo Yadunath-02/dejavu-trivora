@@ -762,6 +762,7 @@ def _ingest_pages(
     source_url: Optional[str] = None,
     visibility: str = "workspace",
     event_timestamp: Optional[str] = None,
+    skip_llm: bool = False,
 ) -> IngestResponse:
     """Persist document, chunks, extracted Memory Cards, and collision links."""
     supabase = require_supabase_client()
@@ -857,12 +858,13 @@ def _ingest_pages(
             inserted_row["chunk_index"] = chunk_records[i + offset]["chunk_index"]
             inserted_chunks.append(inserted_row)
 
-    # 3. Extract Memory Cards in batches (~10 chunks per LLM call)
+    # 3. Extract Memory Cards in batches (~10 chunks per LLM call) unless skipped for quota-free background sync
     raw_cards: list[dict[str, Any]] = []
-    batch_size = 10
-    for i in range(0, len(chunk_records), batch_size):
-        batch = chunk_records[i : i + batch_size]
-        raw_cards.extend(_extract_cards_from_batch(batch, clean_title, clean_project))
+    if not skip_llm:
+        batch_size = 10
+        for i in range(0, len(chunk_records), batch_size):
+            batch = chunk_records[i : i + batch_size]
+            raw_cards.extend(_extract_cards_from_batch(batch, clean_title, clean_project))
 
     # 4. Prepare cards, verify quotes, and batch-embed all card summaries
     prepared_cards: list[dict[str, Any]] = []
@@ -1061,6 +1063,7 @@ def ingest_raw_text(
     source_url: Optional[str] = None,
     visibility: str = "workspace",
     event_timestamp: Optional[str] = None,
+    skip_llm: bool = False,
 ) -> IngestResponse:
     """Ingest pasted notes, Slack threads, external synced records, or raw text."""
     pages = extract_pages_from_text(text)
@@ -1078,4 +1081,5 @@ def ingest_raw_text(
         source_url=source_url,
         visibility=visibility,
         event_timestamp=event_timestamp,
+        skip_llm=skip_llm,
     )

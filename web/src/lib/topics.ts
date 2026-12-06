@@ -101,6 +101,16 @@ export function extractiveSummary(
     s: keywords.filter((k) => keywordRegex(k).test(m.body.toLowerCase())).length + Math.min(m.body.length, 200) / 400,
   }));
   scored.sort((a, b) => b.s - a.s);
-  const top = scored.slice(0, max).map(({ m }) => `• ${m.sender}: ${m.body.replace(/\s+/g, " ").slice(0, 160)}`);
-  return `Key points (${msgs.length} messages, rule-based):\n${top.join("\n")}`;
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const { m } of scored) {
+    const cleanBody = m.body.replace(/\s+/g, " ").trim();
+    const dedupeKey = `${m.sender.toLowerCase()}:${cleanBody.slice(0, 100).toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const datePart = m.sent_at ? `${m.sent_at.slice(0, 10)} · ` : "";
+    lines.push(`• ${datePart}${m.sender}: ${cleanBody.slice(0, 180)}`);
+    if (lines.length >= max) break;
+  }
+  return lines.join("\n");
 }

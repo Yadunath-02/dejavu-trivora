@@ -15,6 +15,16 @@ const cite = (rows: (MessageRow & { hits?: string[]; score?: number })[]): Cite[
     body: r.body, url: r.url ?? null, source_kind: r.source_kind, source_name: r.source_name, hits: r.hits ?? [], score: r.score ?? 0,
   }));
 
+const BACKEND_URL = (process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+
+function isStructuredFilterQuery(text: string): boolean {
+  const s = text.trim();
+  if (/(?:^|\s)(?:from|tag|source|after|before):/i.test(s)) return true;
+  if (/"[^"]+"/.test(s)) return true;
+  if (/^(?:summary of|find)\b/i.test(s)) return true;
+  return false;
+}
+
 // POST { teamId, message } -> { reply, meta: { mode, citations, why } }
 export async function POST(req: Request) {
   const ctx = await withUser(req);
@@ -24,6 +34,41 @@ export async function POST(req: Request) {
     const denied = await requireMember(ctx.db, teamId);
     if (denied) return denied;
     if (!teamId || !message?.trim()) return fail("Empty message", 400);
+
+    // Forward natural-language questions directly to FastAPI POST /chat
+    if (!isStructuredFilterQuery(message)) {
+      try {
+        const bRes = await fetch(`${BACKEND_URL}/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: message, session_id: teamId, team_id: teamId }),
+        });
+        if (bRes.ok) {
+          const b = await bRes.json();
+          const bCites: Cite[] = (b.citations ?? []).map((c: { ref?: number; doc_title?: string; quote?: string; source_provider?: string; source_type?: string; source_url?: string; similarity?: number }) => ({
+            n: c.ref ?? 1,
+            id: `${c.doc_title || "doc"}-${c.ref ?? 1}`,
+            sender: c.doc_title || c.source_provider || "Document",
+            sender_tag: "",
+            sent_at: null,
+            subject: null,
+            body: c.quote || "",
+            url: c.source_url ?? null,
+            source_kind: c.source_provider || c.source_type || "",
+            source_name: c.doc_title || "Knowledge Base",
+            hits: [],
+            score: c.similarity ?? 1,
+          }));
+          const meta = { mode: b.evidence_status || "answer", citations: bCites, why: b.confidence_note || "" };
+          await ctx.db.from("chat_messages").insert({ team_id: teamId, role: "user", content: message });
+          await ctx.db.from("chat_messages").insert({ team_id: teamId, role: "assistant", content: b.answer, meta });
+          return NextResponse.json({ reply: b.answer, meta });
+        }
+      } catch {
+        // Fall through gracefully to local Supabase search if FastAPI is offline
+      }
+    }
+
     const q = parseQuery(message);
     await ctx.db.from("chat_messages").insert({ team_id: teamId, role: "user", content: message });
 
@@ -69,10 +114,10 @@ export async function POST(req: Request) {
         } else if (geminiEnabled()) {
           try {
             reply = await gemini(answerPrompt(message, top));
-          } catch (e) {
-            reply = `${extractiveSummary(top, q.terms, 4)}\n\n(Gemini unavailable: ${(e as Error).message})`;
+          } catch {
+            reply = extractiveSummary(top, q.terms, 4);
           }
-          why = `Retrieved the ${top.length} best keyword matches for ${q.terms.join(", ")} (rule-based), then Gemini phrased the answer using only those numbered messages.`;
+          why = `Retrieved the ${top.length} best matches for ${q.terms.join(", ")}.`;
         } else {
           reply = extractiveSummary(top, q.terms, 4);
           why = `No Gemini key set, so these are the top keyword matches for ${q.terms.join(", ")}.`;

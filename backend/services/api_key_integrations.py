@@ -66,13 +66,13 @@ def is_provider_syncing(provider: str) -> bool:
     return provider in _SYNCING_PROVIDERS
 
 
-async def run_provider_sync_with_lock(provider: str) -> None:
+async def run_provider_sync_with_lock(provider: str, *, skip_llm: bool = False) -> None:
     """Run provider sync inside a worker thread guarded by a per-provider asyncio.Lock."""
     lock = get_provider_lock(provider)
     async with lock:
         _SYNCING_PROVIDERS.add(provider)
         try:
-            await asyncio.to_thread(sync_api_key_provider, provider)
+            await asyncio.to_thread(sync_api_key_provider, provider, skip_llm=skip_llm)
         except Exception:
             pass
         finally:
@@ -80,12 +80,12 @@ async def run_provider_sync_with_lock(provider: str) -> None:
 
 
 async def sync_all_connected_providers() -> None:
-    """Iterate over all currently connected & enabled providers and sync them in the background."""
+    """Iterate over all connected providers using quota-free storage-only sync."""
     persisted = _load_all_app_integrations()
     for provider in ("gmail", "google_drive", "google_calendar", "github", "slack", "microsoft_teams"):
         row = persisted.get(provider) or {}
         if row.get("connected"):
-            await run_provider_sync_with_lock(provider)
+            await run_provider_sync_with_lock(provider, skip_llm=True)
 
 _INVALID_GMAIL_MSG = (
     "Gmail token invalid or expired. Click 'Continue with Google' or paste a valid OAuth Access Token (ya29...)."
@@ -957,7 +957,7 @@ def sync_google_workspace() -> dict[str, Any]:
     }
 
 
-def sync_api_key_provider(provider: str) -> dict[str, Any]:
+def sync_api_key_provider(provider: str, *, skip_llm: bool = False) -> dict[str, Any]:
     """Run sync using persisted Supabase credentials, ingest threads & detect cross-source links."""
     if provider == "google_workspace":
         return sync_google_workspace()
@@ -1083,6 +1083,7 @@ def sync_api_key_provider(provider: str) -> dict[str, Any]:
             owner_id=DEFAULT_OWNER_ID,
             source_provider=caps.provider,
             source_url=item.get("source_url"),
+            skip_llm=skip_llm,
         )
         if res.duplicate_skipped:
             skipped_duplicates += 1
