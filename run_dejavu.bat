@@ -35,7 +35,7 @@ if not exist "web\node_modules" (
 )
 
 echo Starting Next.js frontend on http://localhost:3000 ...
-start "DejaVu Web (Next.js)" cmd /k "cd /d "%~dp0web" && npm run dev"
+start "DejaVu Web (Next.js)" cmd /k "pushd web && npm run dev"
 
 timeout /t 3 /nobreak >nul
 start "" http://localhost:3000
