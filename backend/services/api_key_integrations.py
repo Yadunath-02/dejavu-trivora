@@ -796,7 +796,7 @@ def complete_gmail_oauth_callback(*, code: Optional[str], state: Optional[str], 
     return complete_google_oauth_callback(route_provider="gmail", code=code, state=state, error=error)
 
 
-def _fetch_live_gmail_threads(access_token: str, refresh_token: str, max_results: int = 10) -> tuple[list[dict[str, Any]], str]:
+def _fetch_live_gmail_threads(access_token: str, refresh_token: str, max_results: int = 100) -> tuple[list[dict[str, Any]], str]:
     """Fetch recent Gmail threads directly via Gmail REST API, refreshing token if 401."""
     current_token = access_token
 
@@ -876,9 +876,7 @@ def _fetch_live_gmail_threads(access_token: str, refresh_token: str, max_results
             continue
 
         content = (
-            f"Email Thread Subject: {subject}\n"
-            f"From: {sender}\n"
-            f"Date: {date_str}\n"
+            f"[Email] From: {sender} | Subject: {subject} | Date: {date_str}\n"
             f"Thread ID: {tid}\n\n"
             f"{combined}"
         )
@@ -1009,7 +1007,7 @@ def sync_api_key_provider(provider: str) -> dict[str, Any]:
 
         if saved_key.startswith("ya29.") or refresh_token:
             used_live_api = True
-            records_to_ingest, fresh_token = _fetch_live_gmail_threads(saved_key, refresh_token, max_results=10)
+            records_to_ingest, fresh_token = _fetch_live_gmail_threads(saved_key, refresh_token, max_results=100)
             if fresh_token != saved_key:
                 _upsert_app_integration_row(
                     {
@@ -1042,8 +1040,8 @@ def sync_api_key_provider(provider: str) -> dict[str, Any]:
         live_res = connector.fetch_incremental(
             access_token=saved_key,
             sync_state=None,
-            sync_config={"limit": 10},
-            limit=10,
+            sync_config={"limit": 50},
+            limit=50,
         )
         for rec in live_res.records:
             records_to_ingest.append(
@@ -1140,3 +1138,111 @@ def sync_api_key_provider(provider: str) -> dict[str, Any]:
         "last_synced_at": now_iso,
         "items": records_to_ingest,
     }
+
+
+_GMAIL_SEARCH_FILLER = {
+    "a", "an", "and", "are", "about", "any", "at", "be", "bro", "bruh", "by", "can", "could",
+    "did", "do", "does", "email", "emails", "find", "for", "from", "get", "gmail", "got",
+    "had", "has", "have", "hey", "hi", "how", "i", "in", "inbox", "is", "it", "last", "latest",
+    "mail", "mails", "me", "message", "messages", "my", "newest", "of", "on", "or", "please",
+    "recent", "regarding", "send", "sent", "show", "tell", "that", "the", "this", "to", "was",
+    "were", "what", "when", "where", "which", "who", "with", "you", "your",
+}
+
+
+def extract_gmail_search_query(question: str) -> str:
+    """Extract clean non-stopword search terms from a natural-language mail question."""
+    import re
+    tokens = re.findall(r"[a-zA-Z0-9@._-]+", (question or "").lower())
+    terms = [t for t in tokens if len(t) >= 2 and t not in _GMAIL_SEARCH_FILLER]
+    return " ".join(terms[:6])
+
+
+def search_live_gmail_messages(question: str, max_results: int = 5) -> list[dict[str, Any]]:
+    """Run a live read-only Gmail API search (`users/me/messages?q=...`) when local cache lacks a match."""
+    query = extract_gmail_search_query(question)
+    if not query:
+        return []
+
+    row = _load_single_app_integration("gmail")
+    if not (row.get("api_key") or row.get("refresh_token")):
+        row = _load_single_app_integration("google_workspace")
+    if not row or not (row.get("connected") or row.get("api_key") or row.get("refresh_token")):
+        return []
+
+    access_token = _decrypt_secret_optional(row.get("api_key"))
+    refresh_token = _decrypt_secret_optional(row.get("refresh_token"))
+    if not access_token and not refresh_token:
+        return []
+
+    if refresh_token and not access_token:
+        refreshed = refresh_google_access_token(refresh_token=refresh_token)
+        access_token = str(refreshed.get("access_token") or "")
+
+    def _list_messages(tok: str) -> httpx.Response:
+        return http_request_with_retry(
+            lambda: httpx.get(
+                f"{GMAIL_API_BASE}/messages",
+                headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"},
+                params={"q": query, "maxResults": max_results},
+                timeout=12.0,
+            )
+        )
+
+    resp = _list_messages(access_token)
+    if resp.status_code == 401 and refresh_token:
+        refreshed = refresh_google_access_token(refresh_token=refresh_token)
+        access_token = str(refreshed.get("access_token") or access_token)
+        _upsert_app_integration_row(
+            {
+                **row,
+                "provider": row.get("provider") or "gmail",
+                "api_key": _encrypt_secret_optional(access_token),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        resp = _list_messages(access_token)
+
+    if resp.status_code != 200:
+        return []
+
+    refs = (resp.json().get("messages") or [])[:max_results]
+    results: list[dict[str, Any]] = []
+    for ref in refs:
+        mid = str(ref.get("id") or "")
+        if not mid:
+            continue
+        m_resp = http_request_with_retry(
+            lambda msg_id=mid, tok=access_token: httpx.get(
+                f"{GMAIL_API_BASE}/messages/{msg_id}",
+                headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"},
+                params={"format": "full"},
+                timeout=12.0,
+            )
+        )
+        if m_resp.status_code != 200:
+            continue
+        mdata = m_resp.json()
+        labels = set(mdata.get("labelIds") or [])
+        if labels.intersection({"SPAM", "TRASH"}):
+            continue
+        payload = mdata.get("payload") or {}
+        headers = parse_headers_map(payload)
+        sender = headers.get("from") or "Unknown"
+        subject = headers.get("subject") or "(No subject)"
+        date_str = headers.get("date") or ""
+        body = extract_body_from_mime_payload(payload) or normalize_whitespace(str(mdata.get("snippet") or ""))
+        tid = str(mdata.get("threadId") or mid)
+        results.append(
+            {
+                "message_id": mid,
+                "thread_id": tid,
+                "sender": sender,
+                "subject": subject,
+                "date": date_str,
+                "body": body or subject,
+                "source_url": f"https://mail.google.com/mail/u/0/#all/{tid}",
+            }
+        )
+    return results
+

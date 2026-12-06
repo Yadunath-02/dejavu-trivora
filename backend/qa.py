@@ -434,6 +434,17 @@ def answer_question(
 
     # Zero-guessing guardrail: refuse to guess when both vector similarity and BM25 lexical match are weak
     if not (chunks or cards) or (max_similarity < MIN_EVIDENCE_SIMILARITY and max_bm25 < 2.2):
+        # Live read-only Gmail fallback for mail/sender/recency questions
+        if _is_mail_or_recency_query(cleaned_question):
+            live_mail_resp = _try_live_gmail_fallback(
+                supabase=supabase,
+                question=cleaned_question,
+                session_id=session_id,
+                retrieval_query=retrieval_query,
+            )
+            if live_mail_resp is not None:
+                return live_mail_resp
+
         scope_note = f" for project '{project}'" if project_filter else ""
         answer = (
             f"I could not find this information in your connected emails or documents{scope_note}. "
@@ -638,7 +649,10 @@ Return strict JSON with these exact keys:
         related_people = known_people[:8]
 
     proactive_insight = str(llm_res.get("proactive_insight") or "").strip()
-    if not proactive_insight and conflicts_found:
+    if status == "insufficient":
+        proactive_insight = ""
+        conflicts_found = []
+    elif not proactive_insight and conflicts_found:
         proactive_insight = (
             "Heads up — this topic touches conflicting or superseded organizational decisions. "
             "Review the highlighted changes before relying on older assumptions."
@@ -669,3 +683,93 @@ Return strict JSON with these exact keys:
     )
     _persist_conversation(supabase, session_id, cleaned_question, response.answer, response.citations)
     return response
+
+
+_MAIL_QUERY_HINTS = {"mail", "email", "emails", "gmail", "inbox", "sent", "from", "last", "latest", "when"}
+
+
+def _is_mail_or_recency_query(question: str) -> bool:
+    tokens = set(re.findall(r"[a-z]+", (question or "").lower()))
+    return bool(tokens.intersection(_MAIL_QUERY_HINTS))
+
+
+def _try_live_gmail_fallback(
+    *,
+    supabase: Any,
+    question: str,
+    session_id: Optional[str],
+    retrieval_query: str,
+) -> Optional[QAResponse]:
+    """Query live read-only Gmail when synced cache has no strong match for an email question."""
+    try:
+        from backend.services.api_key_integrations import search_live_gmail_messages
+
+        live_msgs = search_live_gmail_messages(question, max_results=5)
+    except Exception:
+        return None
+    if not live_msgs:
+        return None
+
+    evidence_blocks: list[str] = []
+    citations: list[Citation] = []
+    for idx, m in enumerate(live_msgs, start=1):
+        sender = str(m.get("sender") or "Unknown")
+        subject = str(m.get("subject") or "(No subject)")
+        date_str = str(m.get("date") or "")
+        body = str(m.get("body") or "")[:1200]
+        evidence_blocks.append(f"[{idx}] Subject: {subject} | From: {sender} | Date: {date_str}\n{body}")
+        citations.append(
+            Citation(
+                ref=idx,
+                doc_title=subject,
+                page=1,
+                quote=f"From: {sender} | Date: {date_str} — {body[:260]}",
+                source_type="email_thread",
+                similarity=0.95,
+                source_provider="gmail",
+                source_url=m.get("source_url"),
+            )
+        )
+
+    prompt = (
+        f"User Question: {question}\n\n"
+        f"Live Gmail Search Results (newest first):\n\n"
+        + "\n\n".join(evidence_blocks)
+        + "\n\nAnswer the question strictly from these emails, stating the exact Date, Sender, and Subject with inline citations like [1]. "
+        "Return JSON with keys: answer, evidence_status ('sufficient' or 'partial'), confidence_note."
+    )
+    llm_res = generate_json(
+        prompt=prompt,
+        system_instruction=(
+            "You are DejaVu. Answer strictly from the provided live Gmail messages at temperature 0.0. "
+            "Always cite [1], [2], etc. Never invent dates or senders."
+        ),
+        default={"answer": "", "evidence_status": "sufficient", "confidence_note": "Answered from live Gmail search."},
+        temperature=0.0,
+    )
+    answer_text = str(llm_res.get("answer") or "").strip()
+    if not answer_text:
+        top = live_msgs[0]
+        answer_text = f"Your latest matching email was from {top['sender']} on {top['date']} with subject \"{top['subject']}\" [1]."
+
+    status = str(llm_res.get("evidence_status") or "sufficient").strip().lower()
+    if status not in VALID_EVIDENCE_STATUSES or status == "insufficient":
+        status = "sufficient"
+
+    resp = QAResponse(
+        question=question,
+        answer=answer_text,
+        evidence_status=status,  # type: ignore[arg-type]
+        evidence_sufficiency=status,  # type: ignore[arg-type]
+        confidence_note=str(llm_res.get("confidence_note") or "Answered via live read-only Gmail search."),
+        proactive_insight="",
+        suggested_followups=[],
+        resolved_query=(retrieval_query if retrieval_query != question else None),
+        session_id=session_id,
+        citations=citations,
+        conflicts_found=[],
+        related_people=[],
+    )
+    _persist_conversation(supabase, session_id, question, resp.answer, resp.citations)
+    return resp
+
